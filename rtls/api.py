@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import sys
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -28,7 +29,27 @@ def _on_mqtt_connect(client, userdata, flags, reason_code, properties) -> None:
 def _on_mqtt_message(client, userdata, msg) -> None:
     if _loop is None:
         return
-    data = msg.payload.decode()
+    try:
+        if len(msg.payload) > 4096:
+            raise ValueError("position exceeds 4096 bytes")
+        data = msg.payload.decode("utf-8")
+        position = json.loads(data)
+        if not isinstance(position, dict):
+            raise ValueError("position must be an object")
+        if not isinstance(position["tag"], str) or not position["tag"].strip():
+            raise ValueError("tag must be nonempty text")
+        if not isinstance(position["ts"], str) or datetime.fromisoformat(
+            position["ts"].replace("Z", "+00:00")
+        ).tzinfo is None:
+            raise ValueError("ts must include a timezone")
+        if any(type(position[key]) not in (int, float) or not math.isfinite(position[key])
+               for key in ("x", "y", "quality")) or position["quality"] < 0:
+            raise ValueError("invalid position coordinates or quality")
+        if type(position["n_anchors"]) is not int or position["n_anchors"] < 3:
+            raise ValueError("n_anchors must be an integer >= 3")
+    except (ValueError, TypeError, KeyError, OverflowError, RecursionError) as error:
+        log.warning("Invalid MQTT position discarded: %s", error)
+        return
     for ws in list(_clients):
         asyncio.run_coroutine_threadsafe(_safe_send(ws, data), _loop)
 
