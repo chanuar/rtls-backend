@@ -27,14 +27,18 @@ log = logging.getLogger("rtls.engine")
 
 
 def _timestamp(value: object | None) -> datetime:
+    now = datetime.now(timezone.utc)
     if value is None:
-        return datetime.now(timezone.utc)
+        return now
     if not isinstance(value, str):
         raise ValueError("ts debe ser una fecha ISO 8601")
     parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     if parsed.tzinfo is None:
         raise ValueError("ts debe incluir zona horaria")
-    return parsed
+    if (parsed - now).total_seconds() > config.MAX_FUTURE_S:
+        raise ValueError("ts demasiado adelantado en el futuro")
+    # Small clock skew must not advance ordering beyond receipt time.
+    return min(parsed, now)
 
 
 def _id(value: object, name: str) -> str:

@@ -66,6 +66,7 @@ The default solver needs at least three non-collinear anchors. The `quality` fie
 | `RTLS_MIN_ANCHORS` | `3` | Set to 4 to require all four anchors |
 | `RTLS_TAG_HEIGHT` | `1.0` m | Height used to project ranges onto the floor |
 | `RTLS_RANGE_HEIGHT_TOLERANCE` | `0.1` m | Noise allowance near the vertical separation |
+| `RTLS_MAX_FUTURE_S` | `2.0` s | Reject a measurement dated further ahead of the engine clock. Smaller leads are stored at receipt time and `raw` keeps the original date |
 | `RTLS_MAX_RMS` | `1.0` m | Reject a fit above this residual |
 | `RTLS_KF_PROCESS_NOISE` / `RTLS_KF_MEAS_NOISE` | `0.5` / `0.3` | Kalman process and measurement noise |
 

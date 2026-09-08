@@ -1,4 +1,6 @@
 import json
+import os
+import runpy
 import unittest
 from itertools import combinations
 from datetime import datetime, timedelta, timezone
@@ -10,7 +12,7 @@ import psycopg
 
 from rtls import config
 from rtls.api import _on_mqtt_connect
-from rtls.engine import Engine
+from rtls.engine import Engine, _timestamp
 from rtls.positioning.trilateration import project_to_2d, trilaterate
 from tools.mauwb_gateway import parse_at_range
 from tools.simulator import WalkingTag
@@ -182,6 +184,58 @@ class MaUWBTest(unittest.TestCase):
             payload = tag.cycle(1)
         self.engine._handle_cycle(payload)
         np.testing.assert_allclose(self.engine.last_position["T0"], [4, 2], atol=0.002)
+
+    def test_future_measurements_do_not_change_tracking_or_block_current_input(self):
+        for format_name in ("cycle", "incomplete_cycle", "legacy"):
+            with self.subTest(format=format_name):
+                self.setUp()
+                self.engine._handle_cycle(cycle())
+                before = self.engine.filters["T0"].x.copy()
+                last_ts = self.engine.last_measurement_ts["T0"]
+                self.db.reset_mock()
+                future = cycle(sequence=2)
+                future["ts"] = (START + timedelta(days=1)).isoformat()
+                if format_name == "incomplete_cycle":
+                    future["ranges"] = future["ranges"][:2]
+                handler = self.engine._handle_cycle
+                if format_name == "legacy":
+                    future = {"tag": "T0", "ts": future["ts"], **future["ranges"][0]}
+                    handler = self.engine._handle_range
+                with patch("rtls.engine.datetime", wraps=datetime) as clock:
+                    clock.now.return_value = START + timedelta(seconds=2)
+                    with self.assertRaisesRegex(ValueError, "futuro"):
+                        handler(future)
+                    self.db.cursor.assert_not_called()
+                    self.assertEqual(self.engine.last_measurement_ts["T0"], last_ts)
+                    self.assertEqual(self.engine.last_position_ts["T0"], last_ts)
+                    self.assertEqual(self.engine.last_cycle["T0"], "1")
+                    self.assertFalse(self.engine.buffer)
+                    np.testing.assert_array_equal(self.engine.filters["T0"].x, before)
+                    self.engine._handle_cycle(cycle(sequence=2))
+                self.assertEqual(self.engine.mqtt.publish.call_count, 2)
+                self.assertEqual(self.engine.last_measurement_ts["T0"], (START + timedelta(seconds=2)).timestamp())
+
+    def test_timestamp_skew_tolerance_is_bounded_and_never_returns_future_time(self):
+        with patch("rtls.engine.datetime", wraps=datetime) as clock, \
+                patch.object(config, "MAX_FUTURE_S", 2.0):
+            clock.now.return_value = START
+            self.assertEqual(_timestamp(None), START)
+            self.assertEqual(_timestamp(START.isoformat()), START)
+            self.assertEqual(_timestamp((START - timedelta(seconds=1)).isoformat()), START - timedelta(seconds=1))
+            self.assertEqual(_timestamp((START + timedelta(seconds=2)).isoformat()), START)
+            with self.assertRaisesRegex(ValueError, "futuro"):
+                _timestamp((START + timedelta(seconds=2, microseconds=1)).isoformat())
+            with self.assertRaises(ValueError):
+                _timestamp("2026-08-17T00:00:00")
+            config.MAX_FUTURE_S = 0
+            with self.assertRaisesRegex(ValueError, "futuro"):
+                _timestamp((START + timedelta(microseconds=1)).isoformat())
+
+    def test_future_skew_config_rejects_invalid_limits(self):
+        for value in ("-1", "nan", "inf"):
+            with self.subTest(value=value), patch.dict(os.environ, {"RTLS_MAX_FUTURE_S": value}):
+                with self.assertRaisesRegex(ValueError, "RTLS_MAX_FUTURE_S"):
+                    runpy.run_path(config.__file__)
 
     def test_bad_fit_does_not_change_filter(self):
         self.engine._handle_cycle(cycle())

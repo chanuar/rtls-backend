@@ -23,6 +23,8 @@ DATABASE_URL = os.getenv(
 
 # Ventana temporal (s) para agrupar rangos de un tag antes de trilaterar
 RANGE_WINDOW_S = _number("RTLS_RANGE_WINDOW_S", "2.0", positive=True)
+# Adelanto máximo (s) de ts respecto al reloj del motor
+MAX_FUTURE_S = _number("RTLS_MAX_FUTURE_S", "2.0", minimum=0)
 MIN_ANCHORS = int(os.getenv("RTLS_MIN_ANCHORS", "3"))
 # Altura media a la que se lleva el tag (m), para corregir distancias 3D→2D
 TAG_HEIGHT = _number("RTLS_TAG_HEIGHT", "1.0")
