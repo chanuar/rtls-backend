@@ -1,0 +1,72 @@
+# Hardware and calibration
+
+Use four fixed Makerfabs MaUWB ESP32S3 boards (A0 through A3) and one mobile tag (T0). These settings apply to the DW3000 model with AT firmware. Check the command set for your installed firmware before changing a board. [Makerfabs firmware and examples](https://github.com/Makerfabs/MaUWB_ESP32S3-with-STM32-AT-Command)
+
+## Choose one publisher
+
+- **Wi-Fi firmware.** The A0 sketch in the hardware workspace (`arduino/mauwb_a0`) sends ranges directly to MQTT after synchronizing its clock over NTP. Configure the local Wi-Fi network, broker and time server in that workspace. USB can supply power. Leave the Python serial gateway stopped.
+- **USB bridge firmware.** Connect only A0 to the gateway computer. Its firmware must print `AT+RANGE` lines over USB at 115200 baud. Run `python tools/mauwb_gateway.py --port COM5 --mqtt-host localhost`, substituting the actual serial port and broker. Linux serial devices often look like `/dev/ttyACM0`.
+
+A1 through A3 and the mobile tag need power and a UWB radio link. Stop the simulator before publishing physical ranges under T0. The simulator loads anchor coordinates at startup, so restart it after changing the layout.
+
+## Assign the roles
+
+Configure one board at a time. For the documented AT firmware, send `AT?` and `AT+RESTORE`, then the row for that board:
+
+| Board | Configuration |
+| --- | --- |
+| A0 | `AT+SETCFG=0,1,1,1` |
+| A1 | `AT+SETCFG=1,1,1,1` |
+| A2 | `AT+SETCFG=2,1,1,1` |
+| A3 | `AT+SETCFG=3,1,1,1` |
+| T0 | `AT+SETCFG=0,0,1,1` |
+
+Send `AT+SETCAP=10,10,0`, `AT+SETRPT=1`, `AT+SAVE` and `AT+RESTART` to each board in order. Check for `OK` and confirm its role and ID after reboot. The example uses 6.8 Mbps with filtering enabled. Keep the radio settings consistent across the five boards.
+
+## Survey the floor
+
+Measure X, Y and Z in metres to the centre of each anchor antenna from a common origin. In the pharmacy layout, X runs from the front of the building towards the back and Y across its width. Set `RTLS_TAG_HEIGHT` to the height where T0 will travel. The solver estimates X and Y at this fixed height.
+
+[The schema](sql/schema.sql) seeds a new database volume. For an existing database, review [the anchor update](sql/update_measured_anchors.sql), substitute your measured values in a local copy, then apply that copy. Record the date of the change. Existing routes retain the coordinates calculated at the time.
+
+The [second trial layout](sql/anchors_trial_2026_09_08_02.sql) and its [A1/A2 correction](sql/anchors_trial_2026_09_08_03.sql) document one installation. The engine reloads anchor coordinates when it receives a measurement and resets its tracking state if they have changed.
+
+## Check a range round
+
+The default input topic is `rtls/ranges`. Distances are metres and timestamps include a timezone. An example round:
+
+```json
+{
+  "tag": "T0",
+  "cycle": 182,
+  "ts": "2026-08-17T10:30:00Z",
+  "ranges": [
+    {"anchor": "A0", "distance": 2.32, "rssi": -79.8},
+    {"anchor": "A1", "distance": 4.01},
+    {"anchor": "A2", "distance": 5.18},
+    {"anchor": "A3", "distance": 6.33}
+  ]
+}
+```
+
+An accepted round publishes X, Y, timestamp, fit quality and anchor count to `rtls/positions/T0`. Put T0 at a known distance first. The USB gateway defaults to a scale of `0.01` for centimetres. If the firmware reports millimetres, use `--distance-scale 0.001`.
+
+## Check accuracy on the floor
+
+1. Record T0 stationary for two minutes at each of at least five measured points, including the centre and corners.
+2. Compare the reported coordinates with those points. Check anchor coordinates, tag height and distance scale before tuning antenna delays.
+3. Repeat with shelving or people between the tag and anchors. Keep these errors separate from the clear-line-of-sight results.
+
+The default solver needs at least three non-collinear anchors. The `quality` field is the root mean square residual in metres before smoothing. It measures how well the ranges agree with the fitted position. Compare with a surveyed point to measure actual position error.
+
+## Configuration
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `RTLS_MIN_ANCHORS` | `3` | Set to 4 to require all four anchors |
+| `RTLS_TAG_HEIGHT` | `1.0` m | Height used to project ranges onto the floor |
+| `RTLS_RANGE_HEIGHT_TOLERANCE` | `0.1` m | Noise allowance near the vertical separation |
+| `RTLS_MAX_RMS` | `1.0` m | Reject a fit above this residual |
+| `RTLS_KF_PROCESS_NOISE` / `RTLS_KF_MEAS_NOISE` | `0.5` / `0.3` | Kalman process and measurement noise |
+
+Broker, topic and database settings are listed in [the configuration module](rtls/config.py). The Compose broker uses anonymous access for local development. MQTT runs at QoS 0, so measurements lost during a disconnection leave gaps in history.
