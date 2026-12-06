@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="232" viewBox="0 0 1040 232" role="img" aria-labelledby="title description">
+  <title id="title">RTLS positioning engine</title>
+  <desc id="description">Four fixed anchors linked to one estimated tag position.</desc>
+  <style>
+    svg { --paper: #eff3f9; --ink: #172a42; --blue: #2857a1; --grid: #cad5e4; --rule: #758ba6; --warm: #945813; }
+    @media (prefers-color-scheme: dark) {
+      svg { --paper: #18212e; --ink: #ecf2fc; --blue: #a4c4ff; --grid: #2e4057; --rule: #849ab9; --warm: #f2bf75; }
+    }
+    text { font-family: system-ui, sans-serif; fill: var(--ink); }
+    .mono { font-family: ui-monospace, Consolas, monospace; fill: var(--blue); }
+  </style>
+  <defs>
+    <pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0H0V20" fill="none" stroke="var(--grid)"/></pattern>
+    <path id="anchor" d="M0 -5 5 0 0 5 -5 0Z" fill="var(--paper)" stroke="var(--blue)" stroke-width="1.8"/>
+    <clipPath id="window"><rect x="595" y="24" width="423" height="184" rx="8"/></clipPath>
+  </defs>
+  <rect x="1" y="1" width="1038" height="230" rx="13" fill="var(--paper)" stroke="var(--grid)"/>
+  <rect x="36" y="36" width="28" height="28" rx="5" fill="var(--blue)"/>
+  <path d="M50 42v16m-8-8h16" stroke="var(--paper)" stroke-width="4"/>
+  <text class="mono" x="76" y="56" font-size="16" letter-spacing="2">RTLS / BACKEND</text>
+  <text x="34" y="138" font-size="54" font-weight="700" letter-spacing="-2">Positioning engine</text>
+  <text x="38" y="181" font-size="23">UWB ranges to floor coordinates</text>
+  <g clip-path="url(#window)">
+    <rect x="595" y="24" width="423" height="184" fill="url(#grid)"/>
+    <g fill="none" stroke="var(--rule)" stroke-dasharray="4 5">
+      <path d="M653 61 827 130 960 62M653 169 827 130 960 170"/>
+    </g>
+    <g fill="none" stroke="var(--blue)" stroke-width="2.5">
+      <path d="M839.3 79.2A187.18 187.18 0 0 1 801.2 175.4 M809.4 83.4A178.32 178.32 0 0 1 831.0 179.6 M851.0 164.1A149.38 149.38 0 0 1 813.4 90.6 M821.1 168.3A138.88 138.88 0 0 1 843.2 94.8"/>
+    </g>
+    <use href="#anchor" x="653" y="61"/><use href="#anchor" x="653" y="169"/><use href="#anchor" x="960" y="62"/><use href="#anchor" x="960" y="170"/>
+    <circle cx="827" cy="130" r="11" fill="var(--paper)" stroke="var(--warm)" stroke-width="2"/><circle cx="827" cy="130" r="4" fill="var(--warm)"/>
+  </g>
+</svg>

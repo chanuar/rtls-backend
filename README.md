@@ -1,27 +1,40 @@
-# RTLS positioning engine
+# ![RTLS positioning engine](docs/header.svg)
 
-A tag on a pharmacy shelf can tell four fixed anchors how far away it is. This Python backend turns those distances into a point on the floor plan, keeps its history in PostgreSQL and streams each new position to the [RTLS frontend](https://github.com/chanuar/rtls-frontend).
+Four fixed ultra-wideband (UWB) anchors measure distances to a mobile tag. This Python service uses those ranges to estimate where the tag is on the pharmacy floor. PostgreSQL keeps the route for replay, and FastAPI streams accepted positions to the [RTLS floor plan](https://github.com/chanuar/rtls-frontend).
 
-## From radio to replay
+[Run the simulator](#run-the-simulator) · [Set up the physical boards](HARDWARE.md)
 
-1. **Measure.** A0 publishes a round of ultra-wideband (UWB) distances over MQTT. Each round carries the tag ID and a timestamp.
-2. **Locate.** The engine uses the measured anchor coordinates and the tag's configured height to estimate its position in two dimensions. It rejects a poor fit before the Kalman filter updates the track.
-3. **Replay.** FastAPI streams accepted positions at `/ws/positions`. A time range on `/positions/T0` retrieves a recorded route. `/heatmap` counts how many samples landed in each grid cell.
+## From a range to a position
 
-## Try it without the boards
+1. **Measure.** The gateway anchor A0 sends a timestamped round of distances to the MQTT topic `rtls/ranges`, either over Wi-Fi or through the USB bridge.
+2. **Locate.** The engine fits an X/Y position to the surveyed anchor coordinates at the configured tag height. A poor fit is rejected before the Kalman filter updates the track. The reported RMS residual tells you how well the ranges agree with the estimate. Use surveyed reference points to measure accuracy on the floor.
+3. **Record and stream.** Accepted positions are stored in PostgreSQL and published over MQTT. FastAPI exposes the live stream over WebSocket and reads the database for route and heatmap queries.
 
-Use Python 3.14.7 and Docker Compose. Start PostgreSQL and Mosquitto with `docker compose up -d`, then create a virtual environment with `python -m venv .venv`.
+## Run the simulator
+
+Use Python 3.14.7 and Docker Compose. The simulator writes to the configured database, so use a test database for this walkthrough.
+
+```sh
+docker compose up -d
+python -m venv .venv
+```
 
 Activate the environment in each terminal. On Windows x64, install the pinned dependencies with `python -m pip install -r requirements.lock.txt`. On Linux or macOS, use `python -m pip install -r requirements.txt`.
 
-| Terminal | Command | Job |
+| Terminal | Command | What it does |
 | --- | --- | --- |
-| 1 | `python -m rtls.engine` | Listen for ranges and calculate positions |
-| 2 | `python -m rtls.api` | Serve the local API and live stream |
-| 3 | `python -m tools.simulator` | Move a synthetic tag through the anchor layout |
+| 1 | `python -m rtls.engine` | Listens for ranges and calculates positions |
+| 2 | `python -m rtls.api` | Serves the local API and live stream |
+| 3 | `python -m tools.simulator` | Moves a synthetic T0 through the anchor layout |
 
-Open the [local API explorer](http://localhost:8000/docs). Check `/anchors` for A0 through A3 and `/tags` for T0. The simulator writes real database rows, so point it at a test database.
+Open the [local API explorer](http://localhost:8000/docs). Check `GET /anchors` for A0 through A3 and `GET /tags` for T0.
+
+| To inspect | Use |
+| --- | --- |
+| Live positions as they arrive | WebSocket `/ws/positions` |
+| The recorded path of T0 | `GET /positions/T0` with `start` and `end` in UTC |
+| Sample counts per grid cell | `GET /heatmap` for the same period, optionally filtered by `tag_id` |
 
 ## Switch to hardware
 
-The physical setup uses five Makerfabs MaUWB boards. Four anchors stay put and T0 travels with the object being tracked. Stop the simulator, measure your anchors and check the tag against known points before interpreting a route. The [hardware guide](HARDWARE.md) covers the current Wi-Fi firmware, the older USB gateway, MQTT messages and calibration.
+The physical setup uses five Makerfabs MaUWB boards. Four anchors stay put and T0 travels with the object being tracked. Stop the simulator, measure your anchor coordinates and check T0 against known points. The [hardware and calibration guide](HARDWARE.md) covers Wi-Fi firmware, the USB gateway, MQTT messages and calibration.
