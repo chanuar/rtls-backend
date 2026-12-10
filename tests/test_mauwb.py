@@ -88,7 +88,6 @@ class MaUWBTest(unittest.TestCase):
         self.engine.mqtt.publish.assert_called_once()
 
     def test_solver_escapes_wrong_basin_from_bad_seed(self):
-        """La semilla no debe poder encallar el ajuste en el minimo espejo."""
         anchors = np.array(list(ANCHORS.values()))
         point = (4.0, 2.0)
         distances = [project_to_2d(np.linalg.norm(a - [*point, config.TAG_HEIGHT]),
@@ -138,7 +137,6 @@ class MaUWBTest(unittest.TestCase):
         np.testing.assert_allclose(self.engine.last_position["T0"], [4, 2], atol=0.002)
 
     def test_bad_fit_does_not_change_filter(self):
-        """Una ronda incompatible no debe alterar el filtro."""
         self.engine._handle_cycle(cycle())
         before = self.engine.filters["T0"].x.copy()
         payload = cycle(sequence=2)
