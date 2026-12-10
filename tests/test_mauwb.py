@@ -46,6 +46,53 @@ class MaUWBTest(unittest.TestCase):
         parsed = parse_at_range("AT+RANGE=tid:0,mask:01,seq:183,range:(250,0),ancid:(3,-1)")
         self.assertEqual(parsed["ranges"], [{"anchor": "A3", "distance": 2.5}])
 
+    def test_parser_rejects_malformed_lines(self):
+        for line in ("OK",
+                     "AT+RANGE=tid:0,seq:1,range:(232,401),ancid:(0)",
+                     "AT+RANGE=tid:0,seq:1,range:(0,-5),ancid:(0,1)",
+                     "AT+RANGE=tid:0,seq:1,range:(232),ancid:(-1)",
+                     "AT+RANGE=seq:1,range:(232),ancid:(0)"):
+            with self.subTest(line=line), self.assertRaises(ValueError):
+                parse_at_range(line)
+
+    def test_parser_applies_distance_scale(self):
+        parsed = parse_at_range("AT+RANGE=tid:2,seq:7,range:(2320),ancid:(1)", distance_scale=0.001)
+        self.assertEqual(parsed["tag"], "T2")
+        self.assertEqual(parsed["ranges"], [{"anchor": "A1", "distance": 2.32}])
+
+    def test_rejected_cycle_stores_nothing_and_keeps_state(self):
+        unknown = cycle()
+        unknown["ranges"][0]["anchor"] = "A9"
+        repeated = cycle()
+        repeated["ranges"][1]["anchor"] = "A0"
+        naive_ts = cycle()
+        naive_ts["ts"] = START.replace(tzinfo=None).isoformat()
+        boolean_cycle = cycle()
+        boolean_cycle["cycle"] = True
+        non_finite = cycle()
+        non_finite["ranges"][2]["distance"] = float("nan")
+        for payload in (unknown, repeated, naive_ts, boolean_cycle, non_finite):
+            with self.subTest(payload=payload), self.assertRaises(ValueError):
+                self.engine._handle_cycle(payload)
+        self.db.cursor.return_value.__enter__.return_value.executemany.assert_not_called()
+        self.engine.mqtt.publish.assert_not_called()
+        self.assertNotIn("T0", self.engine.last_cycle)
+        self.assertNotIn("T0", self.engine.last_measurement_ts)
+
+    def test_legacy_ranges_within_window_yield_position(self):
+        point = np.array([4.0, 2.0, config.TAG_HEIGHT])
+        for offset, (anchor, xyz) in enumerate(list(ANCHORS.items())[:3]):
+            self.engine._handle_range({
+                "tag": "T0", "anchor": anchor,
+                "distance": float(np.linalg.norm(np.array(xyz) - point)),
+                "ts": (START + timedelta(seconds=0.1 * offset)).isoformat(),
+            })
+        self.engine.mqtt.publish.assert_called_once()
+        published = json.loads(self.engine.mqtt.publish.call_args.args[1])
+        self.assertEqual(published["n_anchors"], 3)
+        self.assertAlmostEqual(published["x"], 4.0, places=3)
+        self.assertAlmostEqual(published["y"], 2.0, places=3)
+
     def test_known_positions_with_real_solver(self):
         anchors = np.array(list(ANCHORS.values()))
         for point in [(0.0, 0.0), (0.8, 0.7), (3.7, 2.2), (7.4, 4.4), (4, 2)]:
