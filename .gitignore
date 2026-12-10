@@ -13,7 +13,6 @@ __pycache__/
 .coverage.*
 htmlcov/
 
-# Local editor files and temporary output
 .idea/
 .codex/
 .claude/
