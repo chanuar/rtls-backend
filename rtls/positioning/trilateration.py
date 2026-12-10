@@ -13,7 +13,6 @@ from scipy.optimize import least_squares
 
 
 def project_to_2d(distance_3d: float, anchor_z: float, tag_z: float, tolerance: float = 0.1) -> float:
-    """Convierte la distancia 3D medida en distancia horizontal 2D."""
     dz = anchor_z - tag_z
     if not np.isfinite([distance_3d, anchor_z, tag_z, tolerance]).all() or distance_3d <= 0 or tolerance < 0:
         raise ValueError("Distancia, altura o tolerancia invalida")
