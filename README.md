@@ -6,6 +6,10 @@ Four fixed ultra-wideband (UWB) anchors measure distances to a mobile tag. This 
 
 ## From a range to a position
 
+![The engine fits a tag position from four ranges. FastAPI sends MQTT updates to the map and reads PostgreSQL history for replay.](docs/range-to-map.svg)
+
+Imagine standing at T0. One distance tells you how far you are from A0, but leaves many possible positions. Each extra anchor adds another constraint. With the tag height fixed, the engine looks for the point on the floor plan whose predicted distances best match the measured ones.
+
 1. **Measure.** The gateway anchor A0 sends a timestamped round of distances to the MQTT topic `rtls/ranges`, either over Wi-Fi or through the USB bridge.
 2. **Locate.** The engine fits an X/Y position to the surveyed anchor coordinates at the configured tag height. A poor fit is rejected before the Kalman filter updates the track. The reported RMS residual tells you how well the ranges agree with the estimate. Use surveyed reference points to measure accuracy on the floor.
 3. **Record and stream.** Accepted positions are stored in PostgreSQL and published over MQTT. FastAPI exposes the live stream over WebSocket and reads the database for route and heatmap queries.
