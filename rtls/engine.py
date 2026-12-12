@@ -267,7 +267,7 @@ class Engine:
         self._try_position(tag, ts, measured_at)
 
     def _store_ranges(self, tag: str, rows: list[tuple]) -> None:
-        with self.db.cursor() as cur:
+        with self.db.transaction(), self.db.cursor() as cur:
             cur.execute("INSERT INTO tags (id) VALUES (%s) ON CONFLICT (id) DO NOTHING", (tag,))
             cur.executemany(
                 "INSERT INTO ranges (tag_id, anchor_id, ts, distance, rssi, raw)"
