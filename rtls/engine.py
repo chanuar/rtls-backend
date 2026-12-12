@@ -30,6 +30,8 @@ DB_CONNECT_TIMEOUT_S = 3
 DB_RETRY_S = 2
 MQTT_MAX_RETRY_S = 10
 DISCARD_LOG_INTERVAL_S = 10
+ENGINE_LOCK_ID = 0x52544C53
+REPEATED_WARNING_S = 60.0
 
 
 class FutureTimestampError(ValueError):
@@ -87,6 +89,8 @@ class Engine:
         self.last_cycle: dict[str, str] = {}
         self.last_measurement_ts: dict[str, float] = {}
         self.discards: dict[tuple[str, str], tuple[float, int]] = {}
+        self.locked_db: psycopg.Connection | None = None
+        self.next_warning: dict[str, float] = {}
 
         self.mqtt = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
         self.mqtt.on_connect = self._on_connect
@@ -224,7 +228,8 @@ class Engine:
             except ValueError:
                 log.warning("Rango imposible descartado para posicion: %s/%s", tag, anchor)
 
-        self._store_ranges(tag, rows)
+        if not self._store_ranges(tag, rows):
+            return
         if len(distances) < config.MIN_ANCHORS:
             log.warning(
                 "Ciclo %s/%s guardado sin posicion: %d anchors",
@@ -254,7 +259,8 @@ class Engine:
             log.warning("Rango de anchor desconocido %s ignorado", anchor)
             return
 
-        self._store_ranges(tag, [(tag, anchor, ts, distance, rssi, json.dumps(payload))])
+        if not self._store_ranges(tag, [(tag, anchor, ts, distance, rssi, json.dumps(payload))]):
+            return
         az = self.anchors[anchor][2]
         self.last_measurement_ts[tag] = measured_at
         try:
@@ -266,14 +272,46 @@ class Engine:
         self.buffer[tag][anchor] = (measured_at, horizontal)
         self._try_position(tag, ts, measured_at)
 
-    def _store_ranges(self, tag: str, rows: list[tuple]) -> None:
+    def _warn(self, message: str, *args: object) -> None:
+        now = time.monotonic()
+        if now >= self.next_warning.get(message, 0.0):
+            self.next_warning[message] = now + REPEATED_WARNING_S
+            log.warning(message, *args)
+
+    def _lock_engine(self) -> bool:
+        if self.locked_db is self.db:
+            return True
+        with self.db.cursor() as cur:
+            cur.execute("SELECT pg_try_advisory_lock(%s)", (ENGINE_LOCK_ID,))
+            if not cur.fetchone()[0]:
+                self._warn("Otro motor ya procesa las rondas de esta base de datos; este queda en espera")
+                return False
+            # PostgreSQL libera el bloqueo en unos 20 s si el equipo del motor desaparece de la red.
+            cur.execute(
+                "SET tcp_keepalives_idle = 10; SET tcp_keepalives_interval = 5; SET tcp_user_timeout = 20000"
+            )
+        self.locked_db = self.db
+        log.info("Este motor procesa las rondas de la base de datos")
+        return True
+
+    def _store_ranges(self, tag: str, rows: list[tuple]) -> bool:
+        if not self._lock_engine():
+            return False
         with self.db.transaction(), self.db.cursor() as cur:
+            cur.execute(
+                "SELECT NOT EXISTS (SELECT 1 FROM ranges WHERE tag_id = %s AND anchor_id = %s AND ts = %s)",
+                rows[0][:3],
+            )
+            if not cur.fetchone()[0]:
+                self._warn("Ronda de %s en %s ya guardada; se ignora", tag, rows[0][2])
+                return False
             cur.execute("INSERT INTO tags (id) VALUES (%s) ON CONFLICT (id) DO NOTHING", (tag,))
             cur.executemany(
                 "INSERT INTO ranges (tag_id, anchor_id, ts, distance, rssi, raw)"
                 " VALUES (%s, %s, %s, %s, %s, %s)",
                 rows,
             )
+        return True
 
     def _try_position(self, tag: str, ts: datetime, now: float) -> None:
         fresh = {
@@ -314,10 +352,14 @@ class Engine:
         with self.db.cursor() as cur:
             cur.execute(
                 "INSERT INTO positions (tag_id, ts, x, y, z, quality, n_anchors)"
-                " VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                " VALUES (%s, %s, %s, %s, %s, %s, %s)"
+                " ON CONFLICT DO NOTHING",
                 (tag, ts, float(filtered[0]), float(filtered[1]),
                  config.TAG_HEIGHT, rms, len(anchor_ids)),
             )
+            if cur.rowcount == 0:
+                self._warn("Posicion de %s en %s ya guardada por otro motor; no se publica", tag, ts)
+                return
         self.filters[tag] = candidate_filter
         self.last_position_ts[tag] = now
         self.last_position[tag] = filtered

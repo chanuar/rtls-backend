@@ -69,6 +69,47 @@ class PostgresStorageTest(unittest.TestCase):
         self.assertEqual(self.rows("SELECT id FROM tags WHERE id = 'T9'"), [])
         self.assertEqual(self.rows("SELECT count(*) FROM ranges"), [(0,)])
 
+    def test_only_one_engine_stores_and_publishes_each_round(self):
+        for migrated in (True, False):
+            with self.subTest(migrated=migrated):
+                self.admin.execute("TRUNCATE ranges, positions")
+                if not migrated:
+                    self.restore_original_schema()
+                first, second = self.engine(), self.engine()
+                for sequence in range(1, 6):
+                    first._handle_cycle(cycle(sequence=sequence))
+                    second._handle_cycle(cycle(sequence=sequence))
+                self.stop(first)
+                second._handle_cycle(cycle(sequence=5))
+                second._handle_cycle(cycle(sequence=6))
+                self.stop(second)
+                self.assertEqual(first.mqtt.publish.call_count, 5)
+                self.assertEqual(second.mqtt.publish.call_count, 1)
+                self.assertEqual(self.rows("SELECT count(*), count(DISTINCT ts) FROM positions"), [(6, 6)])
+                self.assertEqual(self.rows("SELECT count(*), count(DISTINCT ts), count(raw) FROM ranges"),
+                                 [(24, 6, 6)])
+
+    def test_engine_takes_the_lock_again_after_losing_its_connection(self):
+        first, second = self.engine(), self.engine()
+        first._handle_cycle(cycle(sequence=1))
+        self.admin.execute("SELECT pg_terminate_backend(%s, 5000)", (first.db.info.backend_pid,))
+        with self.assertRaises(psycopg.OperationalError):
+            first._handle_cycle(cycle(sequence=2))
+        first.db = psycopg.connect(self.url, autocommit=True)
+        first._handle_cycle(cycle(sequence=3))
+        second._handle_cycle(cycle(sequence=3))
+        self.assertEqual(first.mqtt.publish.call_count, 2)
+        second.mqtt.publish.assert_not_called()
+
+    def test_existing_position_is_neither_published_nor_filtered(self):
+        engine = self.engine()
+        self.insert_position(1, 3.5)
+        engine._handle_cycle(cycle(sequence=1))
+        engine.mqtt.publish.assert_not_called()
+        self.assertNotIn("T0", engine.last_position)
+        self.assertEqual(self.rows("SELECT x FROM positions"), [(3.5,)])
+        self.assertEqual(self.rows("SELECT count(*) FROM ranges"), [(4,)])
+
     def test_migration_archives_duplicates_and_keeps_every_row(self):
         self.restore_original_schema()
         self.admin.execute("INSERT INTO ranges (tag_id, anchor_id, ts, distance)"

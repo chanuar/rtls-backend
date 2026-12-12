@@ -26,6 +26,32 @@ class StorageTest(unittest.TestCase):
         self.assertEqual(json.loads(rows[0][5]), payload)
         self.assertEqual([row[5] for row in rows[1:]], [None] * 3)
 
+    def test_position_conflict_is_not_published_or_filtered(self):
+        self.engine._handle_cycle(cycle())
+        before = self.engine.filters["T0"].x.copy()
+        self.cursor.rowcount = 0
+        with self.assertLogs("rtls.engine", "WARNING") as logs:
+            for sequence in range(2, 12):
+                self.engine._handle_cycle(cycle((5.0, 3.0), sequence))
+        self.assertEqual(len(logs.output), 1)
+        self.engine.mqtt.publish.assert_called_once()
+        np.testing.assert_array_equal(self.engine.filters["T0"].x, before)
+        np.testing.assert_allclose(self.engine.last_position["T0"], [4, 2], atol=1e-5)
+
+    def test_round_is_ignored_while_another_engine_holds_the_lock(self):
+        self.cursor.fetchone.return_value = (False,)
+        with self.assertLogs("rtls.engine", "WARNING") as logs:
+            for sequence in range(1, 11):
+                self.engine._handle_cycle(cycle(sequence=sequence))
+        self.assertEqual(len(logs.output), 1)
+        self.cursor.executemany.assert_not_called()
+        self.engine.mqtt.publish.assert_not_called()
+        self.assertNotIn("T0", self.engine.last_measurement_ts)
+        self.cursor.fetchone.return_value = (True,)
+        self.engine._handle_cycle(cycle(sequence=11))
+        self.cursor.executemany.assert_called_once()
+        self.engine.mqtt.publish.assert_called_once()
+
     def test_non_finite_estimate_is_not_stored_published_or_kept(self):
         with patch.object(config, "KF_PROCESS_NOISE", float("nan")):
             self.engine._handle_cycle(cycle())
