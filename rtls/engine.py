@@ -218,7 +218,7 @@ class Engine:
             distance = _number(item.get("distance"), "distance", positive=True)
             rssi = None if item.get("rssi") is None else _number(item["rssi"], "rssi")
             az = self.anchors[anchor][2]
-            rows.append((tag, anchor, ts, distance, rssi, json.dumps(payload)))
+            rows.append((tag, anchor, ts, distance, rssi, None if rows else json.dumps(payload)))
             try:
                 distances[anchor] = project_to_2d(distance, az, config.TAG_HEIGHT, config.RANGE_HEIGHT_TOLERANCE)
             except ValueError:

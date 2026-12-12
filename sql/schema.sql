@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS ranges (
     ts        TIMESTAMPTZ NOT NULL,
     distance  DOUBLE PRECISION NOT NULL,   -- metros
     rssi      DOUBLE PRECISION,
-    raw       JSONB
+    raw       JSONB                        -- mensaje íntegro, solo en la primera fila de cada ronda (tag_id, ts)
 );
 CREATE INDEX IF NOT EXISTS idx_ranges_tag_ts ON ranges (tag_id, ts DESC);
 
