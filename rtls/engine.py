@@ -307,6 +307,9 @@ class Engine:
         dt = now - self.last_position_ts.get(tag, now)
         candidate_filter = deepcopy(self.filters[tag])
         filtered = candidate_filter.update(raw_position, dt)
+        if not all(np.isfinite(value).all() for value in (filtered, candidate_filter.x, candidate_filter.P)):
+            log.warning("Posicion rechazada para %s: resultado no finito", tag)
+            return
 
         with self.db.cursor() as cur:
             cur.execute(
