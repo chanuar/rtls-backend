@@ -1,5 +1,6 @@
 -- ranges es la fuente de verdad (datos crudos, nunca se borran por lógica de negocio)
 -- positions es derivado y recalculable
+-- Solo se ejecuta en una base nueva. Para una existente: check_positions.sql y migrate_positions.sql
 
 CREATE TABLE IF NOT EXISTS anchors (
     id          TEXT PRIMARY KEY,
@@ -34,9 +35,11 @@ CREATE TABLE IF NOT EXISTS positions (
     y        DOUBLE PRECISION NOT NULL,
     z        DOUBLE PRECISION NOT NULL DEFAULT 0,
     quality  DOUBLE PRECISION,             -- residuo del ajuste (menor = mejor)
-    n_anchors SMALLINT
+    n_anchors SMALLINT,
+    CONSTRAINT positions_tag_ts_key UNIQUE (tag_id, ts),
+    -- descarta NaN e infinitos: NaN es mayor que Infinity en PostgreSQL
+    CONSTRAINT positions_finite CHECK (greatest(abs(x), abs(y), abs(z), abs(quality)) < 'Infinity')
 );
-CREATE INDEX IF NOT EXISTS idx_positions_tag_ts ON positions (tag_id, ts DESC);
 
 -- Configuración inicial para 5 MaUWB: 4 anchors (A0-A3) + 1 tag (T0).
 -- Local medido: aprox. 7.4 x 4.4 m. Eje X y eje Y en metros desde el origen
