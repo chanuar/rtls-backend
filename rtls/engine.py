@@ -88,6 +88,7 @@ class Engine:
         self.last_position: dict[str, np.ndarray] = {}
         self.last_cycle: dict[str, str] = {}
         self.last_measurement_ts: dict[str, float] = {}
+        self.last_legacy_fix_ts: dict[str, float] = {}
         self.discards: dict[tuple[str, str], tuple[float, int]] = {}
         self.locked_db: psycopg.Connection | None = None
         self.next_warning: dict[str, float] = {}
@@ -185,7 +186,7 @@ class Engine:
             " se reinicia su seguimiento", tag, last - now.timestamp(),
         )
         for state in (self.buffer, self.filters, self.last_position, self.last_position_ts,
-                      self.last_cycle, self.last_measurement_ts):
+                      self.last_cycle, self.last_measurement_ts, self.last_legacy_fix_ts):
             state.pop(tag, None)
 
     def _handle_cycle(self, payload: dict) -> None:
@@ -320,8 +321,11 @@ class Engine:
             if 0 <= now - measured_at <= config.RANGE_WINDOW_S
         }
         self.buffer[tag] = fresh
-        if len(fresh) >= config.MIN_ANCHORS:
-            self._calculate_position(tag, ts, {anchor: value[1] for anchor, value in fresh.items()})
+        if len(fresh) < config.MIN_ANCHORS or self.last_legacy_fix_ts.get(tag) == now:
+            return
+        self._calculate_position(tag, ts, {anchor: value[1] for anchor, value in fresh.items()})
+        if self.last_position_ts.get(tag) == ts.timestamp():
+            self.last_legacy_fix_ts[tag] = now
 
     def _calculate_position(self, tag: str, ts: datetime, distances: dict[str, float]) -> None:
         now = ts.timestamp()

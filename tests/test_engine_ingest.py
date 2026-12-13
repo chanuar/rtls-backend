@@ -112,6 +112,14 @@ class OrderTest(EngineCase):
         self.receive(legacy("A2", 2.2), 1.4)
         self.assertEqual(self.published, [1.4])
 
+    def test_legacy_ranges_with_one_timestamp_ahead_give_one_position(self):
+        for offset, anchor in enumerate(ANCHORS):
+            self.receive(legacy(anchor, 1.5), 1 + offset / 1000)
+        self.assertEqual(self.published, [1.002])
+        for offset, anchor in enumerate(ANCHORS):
+            self.receive(legacy(anchor, 2.5), 2 + offset / 1000)
+        self.assertEqual(self.published, [1.002, 2.0])
+
     def test_sender_far_ahead_does_not_block_following_rounds(self):
         with self.assertLogs("rtls.engine", "WARNING"):
             self.receive(cycle(1, 600), 1)
