@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import time
 from collections import defaultdict
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -25,9 +26,14 @@ from .positioning.trilateration import project_to_2d, trilaterate
 
 log = logging.getLogger("rtls.engine")
 
+DISCARD_LOG_INTERVAL_S = 10
 
-def _timestamp(value: object | None) -> datetime:
-    now = datetime.now(timezone.utc)
+
+class FutureTimestampError(ValueError):
+    pass
+
+
+def _timestamp(value: object | None, now: datetime) -> datetime:
     if value is None:
         return now
     if not isinstance(value, str):
@@ -36,9 +42,8 @@ def _timestamp(value: object | None) -> datetime:
     if parsed.tzinfo is None:
         raise ValueError("ts debe incluir zona horaria")
     if (parsed - now).total_seconds() > config.MAX_FUTURE_S:
-        raise ValueError("ts demasiado adelantado en el futuro")
-    # Small clock skew must not advance ordering beyond receipt time.
-    return min(parsed, now)
+        raise FutureTimestampError("ts demasiado adelantado en el futuro")
+    return parsed
 
 
 def _id(value: object, name: str) -> str:
@@ -79,6 +84,7 @@ class Engine:
         self.last_position: dict[str, np.ndarray] = {}
         self.last_cycle: dict[str, str] = {}
         self.last_measurement_ts: dict[str, float] = {}
+        self.discards: dict[tuple[str, str], tuple[float, int]] = {}
 
         self.mqtt = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
         self.mqtt.on_connect = self._on_connect
@@ -117,19 +123,47 @@ class Engine:
         except (psycopg.OperationalError, psycopg.InterfaceError):
             self.db.close()
             log.exception("Conexion PostgreSQL perdida; se reintentara con el siguiente mensaje")
+        except FutureTimestampError as error:
+            self._log_discard(_tag(payload["tag"]), str(error), payload["ts"])
         except (ValueError, TypeError, KeyError):
             log.exception("Mensaje invalido en %s: %r", msg.topic, msg.payload[:200])
         except Exception:
             log.exception("Error procesando mensaje en %s", msg.topic)
 
+    def _log_discard(self, tag: str, reason: str, sent_at: object) -> None:
+        now = time.monotonic()
+        next_notice, pending = self.discards.get((tag, reason), (now, 0))
+        pending += 1
+        if now >= next_notice:
+            log.warning("%s: medidas descartadas: %d, %s (ultima ts=%s)", tag, pending, reason, sent_at)
+            next_notice, pending = now + DISCARD_LOG_INTERVAL_S, 0
+        self.discards[tag, reason] = (next_notice, pending)
+
+    def _recover_from_clock_step(self, tag: str, now: datetime) -> None:
+        last = self.last_measurement_ts.get(tag, float("-inf"))
+        if last - now.timestamp() <= config.MAX_FUTURE_S:
+            return
+        log.warning(
+            "El reloj del motor ha retrocedido: la ultima medida de %s queda %.1f s en el futuro;"
+            " se reinicia su seguimiento", tag, last - now.timestamp(),
+        )
+        for state in (self.buffer, self.filters, self.last_position, self.last_position_ts,
+                      self.last_cycle, self.last_measurement_ts):
+            state.pop(tag, None)
+
     def _handle_cycle(self, payload: dict) -> None:
         tag = _tag(payload.get("tag"))
         cycle = _cycle(payload.get("cycle"))
-        ts = _timestamp(payload.get("ts"))
-        if ts.timestamp() <= self.last_measurement_ts.get(tag, float("-inf")):
+        now = datetime.now(timezone.utc)
+        sent_at = _timestamp(payload.get("ts"), now)
+        ts = min(sent_at, now)
+        self._recover_from_clock_step(tag, now)
+        elapsed = sent_at.timestamp() - self.last_measurement_ts.get(tag, float("-inf"))
+        if elapsed <= 0:
+            self._log_discard(tag, "ts no posterior a la anterior", sent_at)
             return
         if self.last_cycle.get(tag) == cycle:
-            log.debug("Ciclo duplicado %s/%s ignorado", tag, cycle)
+            self._log_discard(tag, "ciclo repetido", sent_at)
             return
 
         raw_ranges = payload.get("ranges")
@@ -166,7 +200,7 @@ class Engine:
         else:
             self._calculate_position(tag, ts, distances)
         self.last_cycle[tag] = cycle
-        self.last_measurement_ts[tag] = ts.timestamp()
+        self.last_measurement_ts[tag] = sent_at.timestamp()
 
     def _handle_range(self, payload: dict) -> None:
         """Compatibilidad con el formato historico de un rango por mensaje."""
@@ -174,11 +208,14 @@ class Engine:
         anchor = _id(payload.get("anchor"), "anchor")
         distance = _number(payload.get("distance"), "distance", positive=True)
         rssi = None if payload.get("rssi") is None else _number(payload["rssi"], "rssi")
-        ts = _timestamp(payload.get("ts"))
-        now = ts.timestamp()
-        if now < self.last_measurement_ts.get(tag, float("-inf")):
-            return
-        if now <= self.buffer[tag].get(anchor, (float("-inf"), 0))[0]:
+        now = datetime.now(timezone.utc)
+        sent_at = _timestamp(payload.get("ts"), now)
+        ts = min(sent_at, now)
+        measured_at = sent_at.timestamp()
+        self._recover_from_clock_step(tag, now)
+        if (measured_at < self.last_measurement_ts.get(tag, float("-inf"))
+                or measured_at <= self.buffer[tag].get(anchor, (float("-inf"), 0))[0]):
+            self._log_discard(tag, "ts no posterior a la anterior", sent_at)
             return
         if anchor not in self.anchors:
             log.warning("Rango de anchor desconocido %s ignorado", anchor)
@@ -186,15 +223,15 @@ class Engine:
 
         self._store_ranges(tag, [(tag, anchor, ts, distance, rssi, json.dumps(payload))])
         az = self.anchors[anchor][2]
-        self.last_measurement_ts[tag] = now
+        self.last_measurement_ts[tag] = measured_at
         try:
             horizontal = project_to_2d(distance, az, config.TAG_HEIGHT, config.RANGE_HEIGHT_TOLERANCE)
         except ValueError:
             self.buffer[tag].pop(anchor, None)
             log.warning("Rango imposible descartado para posicion: %s/%s", tag, anchor)
             return
-        self.buffer[tag][anchor] = (now, horizontal)
-        self._try_position(tag, ts)
+        self.buffer[tag][anchor] = (measured_at, horizontal)
+        self._try_position(tag, ts, measured_at)
 
     def _store_ranges(self, tag: str, rows: list[tuple]) -> None:
         with self.db.cursor() as cur:
@@ -205,8 +242,7 @@ class Engine:
                 rows,
             )
 
-    def _try_position(self, tag: str, ts: datetime) -> None:
-        now = ts.timestamp()
+    def _try_position(self, tag: str, ts: datetime, now: float) -> None:
         fresh = {
             anchor: (measured_at, distance)
             for anchor, (measured_at, distance) in self.buffer[tag].items()

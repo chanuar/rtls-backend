@@ -215,21 +215,19 @@ class MaUWBTest(unittest.TestCase):
                 self.assertEqual(self.engine.mqtt.publish.call_count, 2)
                 self.assertEqual(self.engine.last_measurement_ts["T0"], (START + timedelta(seconds=2)).timestamp())
 
-    def test_timestamp_skew_tolerance_is_bounded_and_never_returns_future_time(self):
-        with patch("rtls.engine.datetime", wraps=datetime) as clock, \
-                patch.object(config, "MAX_FUTURE_S", 2.0):
-            clock.now.return_value = START
-            self.assertEqual(_timestamp(None), START)
-            self.assertEqual(_timestamp(START.isoformat()), START)
-            self.assertEqual(_timestamp((START - timedelta(seconds=1)).isoformat()), START - timedelta(seconds=1))
-            self.assertEqual(_timestamp((START + timedelta(seconds=2)).isoformat()), START)
+    def test_timestamp_skew_tolerance_is_bounded(self):
+        with patch.object(config, "MAX_FUTURE_S", 2.0):
+            self.assertEqual(_timestamp(None, START), START)
+            for offset in (-1, 0, 2):
+                sent_at = START + timedelta(seconds=offset)
+                self.assertEqual(_timestamp(sent_at.isoformat(), START), sent_at)
             with self.assertRaisesRegex(ValueError, "futuro"):
-                _timestamp((START + timedelta(seconds=2, microseconds=1)).isoformat())
+                _timestamp((START + timedelta(seconds=2, microseconds=1)).isoformat(), START)
             with self.assertRaises(ValueError):
-                _timestamp("2026-08-17T00:00:00")
+                _timestamp("2026-08-17T00:00:00", START)
             config.MAX_FUTURE_S = 0
             with self.assertRaisesRegex(ValueError, "futuro"):
-                _timestamp((START + timedelta(microseconds=1)).isoformat())
+                _timestamp((START + timedelta(microseconds=1)).isoformat(), START)
 
     def test_future_skew_config_rejects_invalid_limits(self):
         for value in ("-1", "nan", "inf"):
@@ -263,7 +261,7 @@ class MaUWBTest(unittest.TestCase):
         self.assertFalse(self.engine.buffer["T0"])
         now = START.timestamp()
         self.engine.buffer["T0"] = {"A0": (now + 1, 3), "A1": (now, 3), "A2": (now - 10, 3)}
-        self.engine._try_position("T0", START)
+        self.engine._try_position("T0", START, now)
         self.assertEqual(set(self.engine.buffer["T0"]), {"A1"})
 
     def test_failed_position_write_preserves_filter(self):
