@@ -28,6 +28,7 @@ log = logging.getLogger("rtls.engine")
 
 DB_CONNECT_TIMEOUT_S = 3
 DB_RETRY_S = 2
+MQTT_MAX_RETRY_S = 10
 DISCARD_LOG_INTERVAL_S = 10
 
 
@@ -89,6 +90,8 @@ class Engine:
 
         self.mqtt = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
         self.mqtt.on_connect = self._on_connect
+        self.mqtt.on_connect_fail = self._on_connect_fail
+        self.mqtt.on_disconnect = self._on_disconnect
         self.mqtt.on_message = self._on_message
 
     def _connect_db(self) -> psycopg.Connection:
@@ -119,8 +122,18 @@ class Engine:
         return anchors
 
     def _on_connect(self, client, userdata, flags, reason_code, properties) -> None:
+        if reason_code.is_failure:
+            log.warning("El broker MQTT rechaza la conexion (%s)", reason_code)
+            return
         log.info("Conectado a MQTT (%s)", reason_code)
         client.subscribe(config.TOPIC_RANGES)
+
+    def _on_connect_fail(self, client, userdata) -> None:
+        log.warning("Broker MQTT %s:%d no disponible; se reintentara", config.MQTT_HOST, config.MQTT_PORT)
+
+    def _on_disconnect(self, client, userdata, flags, reason_code, properties) -> None:
+        if reason_code.is_failure:
+            log.warning("Conexion MQTT perdida (%s); se reintentara", reason_code)
 
     def _on_message(self, client, userdata, msg) -> None:
         try:
@@ -319,9 +332,10 @@ class Engine:
         log.debug("%s -> (%.2f, %.2f) rms=%.2f n=%d", tag, filtered[0], filtered[1], rms, len(anchor_ids))
 
     def run(self) -> None:
-        self.mqtt.connect(config.MQTT_HOST, config.MQTT_PORT)
+        self.mqtt.reconnect_delay_set(max_delay=MQTT_MAX_RETRY_S)
+        self.mqtt.connect_async(config.MQTT_HOST, config.MQTT_PORT)
         log.info("Motor de posicionamiento arrancado")
-        self.mqtt.loop_forever()
+        self.mqtt.loop_forever(retry_first_connection=True)
 
 
 if __name__ == "__main__":

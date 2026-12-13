@@ -1,4 +1,6 @@
 import json
+import socket
+import threading
 import unittest
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -238,6 +240,41 @@ class StartupTest(unittest.TestCase):
                 patch("rtls.engine.time.sleep") as sleep, self.assertRaisesRegex(RuntimeError, "anchors"):
             Engine()
         sleep.assert_not_called()
+
+    def test_engine_waits_for_a_broker_that_starts_later(self):
+        broker = socket.socket()
+        self.addCleanup(broker.close)
+        broker.bind(("127.0.0.1", 0))
+        broker.settimeout(15)
+        with patch("rtls.engine.psycopg.connect", return_value=database()):
+            engine = Engine()
+        runner = threading.Thread(target=engine.run, daemon=True)
+        with patch.object(config, "MQTT_HOST", "127.0.0.1"), \
+                patch.object(config, "MQTT_PORT", broker.getsockname()[1]), \
+                self.assertLogs("rtls.engine", "WARNING") as logs:
+            runner.start()
+            runner.join(4)
+            self.assertTrue(runner.is_alive())
+            self.assertIn("MQTT", logs.output[0])
+            broker.listen()
+            connection, _ = broker.accept()
+            with connection:
+                connection.settimeout(5)
+                self.assertEqual(connection.recv(1), b"\x10")
+                engine.mqtt.disconnect()
+        runner.join(5)
+        self.assertFalse(runner.is_alive())
+
+    def test_rejected_mqtt_connection_is_reported_and_not_subscribed(self):
+        with patch("rtls.engine.psycopg.connect", return_value=database()), patch("rtls.engine.mqtt.Client"):
+            engine = Engine()
+        client = MagicMock()
+        with self.assertLogs("rtls.engine", "WARNING") as logs:
+            engine._on_connect(client, None, None, SimpleNamespace(is_failure=True), None)
+        self.assertIn("MQTT", logs.output[0])
+        client.subscribe.assert_not_called()
+        engine._on_connect(client, None, None, SimpleNamespace(is_failure=False), None)
+        client.subscribe.assert_called_once_with(config.TOPIC_RANGES)
 
 
 if __name__ == "__main__":
