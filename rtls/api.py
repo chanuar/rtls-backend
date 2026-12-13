@@ -74,6 +74,9 @@ def _broadcast(data: str) -> None:
 async def lifespan(app: FastAPI):
     global _loop
     _loop = asyncio.get_running_loop()
+    if isinstance(_loop, getattr(asyncio, "ProactorEventLoop", ())):
+        raise RuntimeError("El bucle Proactor de Windows no es compatible con PostgreSQL asíncrono."
+                           " Arranca la API con: python -m rtls.api")
     m = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
     m.on_connect = _on_mqtt_connect
     m.on_message = _on_mqtt_message
