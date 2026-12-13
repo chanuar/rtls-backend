@@ -20,6 +20,8 @@ class ConfigTest(unittest.TestCase):
             "RTLS_MIN_ANCHOR_SPREAD": ("nan", "0"),
             "RTLS_KF_PROCESS_NOISE": ("nan", "inf", "0", "-1"),
             "RTLS_KF_MEAS_NOISE": ("nan", "inf", "0", "-1"),
+            "RTLS_MAX_INNOVATION": ("nan", "inf", "0"),
+            "RTLS_TRACK_TIMEOUT_S": ("nan", "inf", "0"),
         }
         for name, values in invalid.items():
             for value in values:

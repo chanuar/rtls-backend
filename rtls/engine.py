@@ -345,7 +345,11 @@ class Engine:
             return
         dt = now - self.last_position_ts.get(tag, now)
         candidate_filter = deepcopy(self.filters[tag])
-        filtered = candidate_filter.update(raw_position, dt)
+        filtered = candidate_filter.track(
+            raw_position, dt, config.MAX_INNOVATION, config.TRACK_TIMEOUT_S)
+        if filtered is None:
+            log.warning("Posicion rechazada para %s: incompatible con la trayectoria", tag)
+            return
         if not all(np.isfinite(value).all() for value in (filtered, candidate_filter.x, candidate_filter.P)):
             log.warning("Posicion rechazada para %s: resultado no finito", tag)
             return

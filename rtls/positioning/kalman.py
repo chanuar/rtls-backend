@@ -54,6 +54,33 @@ class KalmanFilter2D:
 
         return self.x[:2].copy()
 
+    def track(
+        self, measurement: np.ndarray, dt: float, max_innovation: float, timeout: float,
+    ) -> np.ndarray | None:
+        """Como update, pero contrasta antes la medida con la trayectoria.
+
+        Hasta timeout segundos desde la última medida aceptada devuelve None, sin
+        modificar el filtro, si la medida se aleja de la predicción más de
+        max_innovation desviaciones típicas. Pasado ese tiempo nunca rechaza:
+        conserva la velocidad si la medida encaja con seguir andando y, si no,
+        reinicia el filtro en el punto medido.
+        """
+        if self.x is None:
+            return self.update(measurement, dt)
+
+        x, P = self.predict(dt)
+        innovation = np.asarray(measurement, dtype=float) - x[:2]
+        if dt <= timeout:
+            S = P[:2, :2] + np.eye(2) * self.r**2
+            if innovation @ np.linalg.solve(S, innovation) > max_innovation**2:
+                return None
+        else:
+            # Encaja si la velocidad media del hueco se parece más a la estimada que a estar parado
+            walked = np.linalg.norm(x[2:]) * dt
+            if np.linalg.norm(innovation) > max(max_innovation * self.r, walked / 2):
+                self.reset()
+        return self.update(measurement, dt)
+
     def reset(self) -> None:
         self.x = None
         self.P = None

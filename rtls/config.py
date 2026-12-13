@@ -37,3 +37,7 @@ MIN_ANCHOR_SPREAD = _number("RTLS_MIN_ANCHOR_SPREAD", "0.08", positive=True)
 
 KF_PROCESS_NOISE = _number("RTLS_KF_PROCESS_NOISE", "0.5", positive=True)   # m/s^1.5
 KF_MEASUREMENT_NOISE = _number("RTLS_KF_MEAS_NOISE", "0.3", positive=True)  # m
+# Desviaciones tipicas admitidas entre la medida y la posicion prevista
+MAX_INNOVATION = _number("RTLS_MAX_INNOVATION", "4", positive=True)
+# Tiempo (s) sin posicion aceptada tras el que la prediccion deja de vetar medidas
+TRACK_TIMEOUT_S = _number("RTLS_TRACK_TIMEOUT_S", "1.5", positive=True)
