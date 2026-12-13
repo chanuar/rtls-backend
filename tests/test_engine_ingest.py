@@ -191,5 +191,19 @@ class ClockGoingBackTest(EngineCase):
         self.assertEqual(self.engine.last_cycle["T0"], "1")
 
 
+class CycleNumberTest(EngineCase):
+    def test_retransmission_with_a_new_date_is_discarded(self):
+        self.receive(cycle(7, 10), 10)
+        self.receive(cycle(7, 10.5), 10.5)
+        self.assertEqual(self.stored_rounds, [10])
+
+    def test_number_repeated_after_a_counter_restart_is_a_new_round(self):
+        self.receive(cycle(0, 10), 10)
+        self.receive(cycle(0, 910), 910)
+        self.receive(cycle(1, 911), 911)
+        self.assertEqual(self.stored_rounds, [10, 910, 911])
+        self.assertEqual(self.published, [10, 910, 911])
+
+
 if __name__ == "__main__":
     unittest.main()

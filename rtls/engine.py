@@ -162,7 +162,7 @@ class Engine:
         if elapsed <= 0:
             self._log_discard(tag, "ts no posterior a la anterior", sent_at)
             return
-        if self.last_cycle.get(tag) == cycle:
+        if self.last_cycle.get(tag) == cycle and elapsed <= config.RANGE_WINDOW_S:
             self._log_discard(tag, "ciclo repetido", sent_at)
             return
 
