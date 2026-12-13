@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import numpy as np
+import psycopg
 
 from rtls import config
 from rtls.engine import Engine
@@ -203,6 +204,40 @@ class CycleNumberTest(EngineCase):
         self.receive(cycle(1, 911), 911)
         self.assertEqual(self.stored_rounds, [10, 910, 911])
         self.assertEqual(self.published, [10, 910, 911])
+
+
+class StartupTest(unittest.TestCase):
+    def test_first_database_connection_is_bounded_and_retried(self):
+        db = database()
+        failures = [psycopg.OperationalError("connection refused"), psycopg.errors.ConnectionTimeout("expired")]
+        with patch("rtls.engine.psycopg.connect", side_effect=[*failures, db]) as connect, \
+                patch("rtls.engine.time.sleep") as sleep, patch("rtls.engine.mqtt.Client"), \
+                self.assertLogs("rtls.engine", "WARNING") as logs:
+            engine = Engine()
+        self.assertEqual(len(logs.output), 2)
+        self.assertIn("connection refused", logs.output[0])
+        self.assertEqual(sleep.call_count, 2)
+        for call in connect.call_args_list:
+            self.assertGreater(call.kwargs["connect_timeout"], 0)
+        self.assertEqual(engine.anchors, ANCHORS)
+
+    def test_connection_lost_while_loading_anchors_is_retried(self):
+        lost, db = database(), database()
+        lost.cursor.side_effect = psycopg.OperationalError("server closed the connection")
+        with patch("rtls.engine.psycopg.connect", side_effect=[lost, db]), \
+                patch("rtls.engine.time.sleep"), patch("rtls.engine.mqtt.Client"), \
+                self.assertLogs("rtls.engine", "WARNING"):
+            engine = Engine()
+        lost.close.assert_called_once()
+        self.assertIs(engine.db, db)
+
+    def test_empty_anchor_table_is_an_error(self):
+        db = database()
+        db.cursor.return_value.__enter__.return_value.fetchall.return_value = []
+        with patch("rtls.engine.psycopg.connect", return_value=db), patch("rtls.engine.mqtt.Client"), \
+                patch("rtls.engine.time.sleep") as sleep, self.assertRaisesRegex(RuntimeError, "anchors"):
+            Engine()
+        sleep.assert_not_called()
 
 
 if __name__ == "__main__":

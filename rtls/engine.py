@@ -26,6 +26,8 @@ from .positioning.trilateration import project_to_2d, trilaterate
 
 log = logging.getLogger("rtls.engine")
 
+DB_CONNECT_TIMEOUT_S = 3
+DB_RETRY_S = 2
 DISCARD_LOG_INTERVAL_S = 10
 
 
@@ -74,8 +76,7 @@ def _cycle(value: object) -> str:
 
 class Engine:
     def __init__(self) -> None:
-        self.db = psycopg.connect(config.DATABASE_URL, autocommit=True)
-        self.anchors = self._load_anchors()
+        self._open_db()
         self.buffer: dict[str, dict[str, tuple[float, float]]] = defaultdict(dict)
         self.filters: dict[str, KalmanFilter2D] = defaultdict(
             lambda: KalmanFilter2D(config.KF_PROCESS_NOISE, config.KF_MEASUREMENT_NOISE)
@@ -89,6 +90,25 @@ class Engine:
         self.mqtt = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
         self.mqtt.on_connect = self._on_connect
         self.mqtt.on_message = self._on_message
+
+    def _connect_db(self) -> psycopg.Connection:
+        return psycopg.connect(
+            config.DATABASE_URL, autocommit=True, connect_timeout=DB_CONNECT_TIMEOUT_S,
+        )
+
+    def _open_db(self) -> None:
+        while True:
+            try:
+                self.db = self._connect_db()
+                try:
+                    self.anchors = self._load_anchors()
+                except Exception:
+                    self.db.close()
+                    raise
+                return
+            except (psycopg.OperationalError, psycopg.InterfaceError) as error:
+                log.warning("PostgreSQL no disponible, reintento en %d s: %s", DB_RETRY_S, error)
+                time.sleep(DB_RETRY_S)
 
     def _load_anchors(self) -> dict[str, tuple[float, float, float]]:
         with self.db.cursor() as cur:
@@ -108,7 +128,7 @@ class Engine:
             if not isinstance(payload, dict):
                 raise ValueError("El mensaje debe ser un objeto")
             if self.db.closed:
-                self.db = psycopg.connect(config.DATABASE_URL, autocommit=True, connect_timeout=3)
+                self.db = self._connect_db()
             anchors = self._load_anchors()
             if anchors != self.anchors:
                 self.anchors = anchors
