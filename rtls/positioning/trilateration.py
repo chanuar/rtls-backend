@@ -1,7 +1,7 @@
 """Trilateración 2D por mínimos cuadrados no lineales.
 
 Dadas distancias del tag a N anchors (N >= 3), estima (x, y) minimizando
-los residuos  ||p - anchor_i|| - d_i  con Levenberg-Marquardt / TRF (SciPy).
+los residuos  ||p - anchor_i|| - d_i  con Levenberg-Marquardt (SciPy).
 
 Las distancias UWB son 3D; antes de resolver en 2D se proyectan al plano
 horizontal con Pitágoras usando las alturas medidas de anchors y tag.
@@ -9,7 +9,7 @@ horizontal con Pitágoras usando las alturas medidas de anchors y tag.
 from __future__ import annotations
 
 import numpy as np
-from scipy.optimize import least_squares
+from scipy.optimize import leastsq
 
 
 def project_to_2d(distance_3d: float, anchor_z: float, tag_z: float, tolerance: float = 0.1) -> float:
@@ -55,17 +55,23 @@ def trilaterate(
     def residuals(p: np.ndarray) -> np.ndarray:
         return np.linalg.norm(anchors_xy - p, axis=1) - distances
 
+    def jacobian(p: np.ndarray) -> np.ndarray:
+        offsets = p - anchors_xy
+        return offsets / np.maximum(np.linalg.norm(offsets, axis=1), 1e-12)[:, None]
+
     best_position: np.ndarray | None = None
     best_rms = float("inf")
     for start in _start_points(anchors_xy, initial_guess):
-        result = least_squares(residuals, start, method="lm")
-        if not result.success:
+        # leastsq llama al mismo MINPACK que least_squares(method="lm") con mucho menos coste por arranque
+        position, _, info, _, status = leastsq(
+            residuals, start, Dfun=jacobian, full_output=True, ftol=1e-8, xtol=1e-8, gtol=1e-8)
+        if status not in (1, 2, 3, 4):
             continue
-        if not np.isfinite(result.x).all() or not np.isfinite(result.fun).all():
+        if not np.isfinite(position).all() or not np.isfinite(info["fvec"]).all():
             continue
-        rms = float(np.sqrt(np.mean(result.fun**2)))
+        rms = float(np.sqrt(np.mean(info["fvec"]**2)))
         if rms < best_rms:
-            best_position, best_rms = result.x, rms
+            best_position, best_rms = position, rms
 
     if best_position is None:
         raise ValueError("La trilateracion no converge a una posicion finita")

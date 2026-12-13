@@ -120,8 +120,8 @@ class MaUWBTest(unittest.TestCase):
         for anchors in ([[0, 0], [1, 0], [2, 0]], [[0, 0]] * 3):
             with self.assertRaises(ValueError):
                 trilaterate(anchors, [1, 2, 3])
-        with patch("rtls.positioning.trilateration.least_squares",
-                   return_value=SimpleNamespace(success=False)):
+        with patch("rtls.positioning.trilateration.leastsq",
+                   return_value=(np.zeros(2), None, {"fvec": np.zeros(3)}, "", 5)):
             with self.assertRaises(ValueError):
                 trilaterate([[0, 0], [1, 0], [0, 1]], [1, 1, 1])
 
