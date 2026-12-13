@@ -168,5 +168,41 @@ class SerialRecoveryTest(GatewayTest):
         self.assertEqual(self.logs[-1], "Pasarela detenida")
 
 
+class PublicationTest(GatewayTest):
+    OK = (True, mqtt.MQTT_ERR_SUCCESS)
+    REFUSED = (True, mqtt.MQTT_ERR_NO_CONN)
+
+    def test_lost_rounds_warn_once_and_are_totalled_on_recovery(self):
+        client = FakeClient([self.OK, self.REFUSED, self.REFUSED, self.REFUSED, self.OK, self.OK])
+        sent = self.run_gateway([range_line(n) for n in range(6)], client=client)
+        self.assertEqual(sent, [0, 4, 5])
+        self.assertEqual(len(self.logged("se pierden")), 1)
+        self.assertEqual(self.logged("recuperada"),
+                         ["Publicacion MQTT recuperada. Rondas perdidas: 3 como minimo"])
+
+    def test_losses_without_recovery_are_totalled_at_exit(self):
+        self.run_gateway([range_line(1), range_line(2)], client=FakeClient([self.REFUSED] * 2))
+        self.assertEqual(self.logged("sin recuperar"),
+                         ["Salida sin recuperar MQTT. Rondas perdidas: 2 como minimo"])
+
+    def test_round_is_not_handed_to_paho_before_the_broker_accepts_the_session(self):
+        client = FakeClient([(False, mqtt.MQTT_ERR_SUCCESS)])
+        self.assertEqual(self.run_gateway([range_line(1), range_line(2)], client=client), [])
+        self.assertEqual(len(self.logged("Rondas perdidas: 2")), 1)
+
+    def test_round_queued_by_paho_and_dropped_on_reconnection_counts_as_lost(self):
+        client = FakeClient()
+        publisher = mauwb_gateway.RangePublisher(client, "rtls/ranges")
+        queued = mqtt.MQTTMessageInfo(1)
+        client.publish = lambda topic, payload: queued
+        publisher.publish({"cycle": 1})
+        publisher.publish({"cycle": 2})
+        self.assertEqual(publisher.lost, 0)
+        queued.rc = mqtt.MQTT_ERR_CONN_LOST
+        with self.assertLogs(mauwb_gateway.log) as logs:
+            publisher.close()
+        self.assertIn("Rondas perdidas: 2", logs.output[-1])
+
+
 if __name__ == "__main__":
     unittest.main()

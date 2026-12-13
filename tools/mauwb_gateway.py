@@ -10,6 +10,7 @@ import logging
 import os
 import re
 import time
+from collections import deque
 from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 from functools import partial
@@ -24,7 +25,10 @@ SERIAL_TIMEOUT_S = 1
 RETRY_MIN_S = 1
 RETRY_MAX_S = 10
 SILENCE_WARNING_S = 10
+MQTT_STARTUP_WAIT_S = 1
 MAX_LINE_BYTES = 4096
+# paho tarda hasta dos periodos en notar un broker que deja de responder sin cerrar.
+MQTT_KEEPALIVE_S = 5
 
 
 def _field(line: str, name: str) -> str:
@@ -143,6 +147,94 @@ def read_rounds(open_port: Callable[[], serial.SerialBase], source: serial.Seria
         source, delay = _reopen(open_port, port, delay)
 
 
+class RangePublisher:
+    """Publica con QoS 0 y cuenta las rondas que no llegan a salir hacia el broker.
+
+    La cuenta es un minimo: sin confirmacion, una ronda entregada al sistema
+    operativo justo antes de un corte puede perderse sin que se sepa.
+    """
+
+    def __init__(self, client: mqtt.Client, topic: str) -> None:
+        self.client = client
+        self.topic = topic
+        self.lost = 0
+        self._unsent: deque[mqtt.MQTTMessageInfo] = deque()
+        self._connection_warnings: set[str] = set()
+        client.on_connect = self._on_connect
+        client.on_connect_fail = self._on_connect_fail
+        client.on_disconnect = self._on_disconnect
+
+    def publish(self, payload: dict) -> None:
+        self._count_dropped()
+        # paho acepta rondas antes del CONNACK y las entregaria tarde.
+        if not self.client.is_connected():
+            self._lose_round()
+            return
+        info = self.client.publish(self.topic, json.dumps(payload))
+        if info.rc != mqtt.MQTT_ERR_SUCCESS:
+            self._lose_round()
+            return
+        self._unsent.append(info)
+        if self.lost:
+            log.info("Publicacion MQTT recuperada. Rondas perdidas: %d como minimo", self.lost)
+            self.lost = 0
+
+    def close(self) -> None:
+        connected = self.client.is_connected()
+        self.client.disconnect()
+        if connected:
+            self.client.loop_stop()
+        self._count_dropped()
+        if self.lost:
+            log.warning("Salida sin recuperar MQTT. Rondas perdidas: %d como minimo", self.lost)
+
+    def _count_dropped(self) -> None:
+        while self._unsent:
+            try:
+                if not self._unsent[0].is_published():
+                    return
+            except RuntimeError:
+                self._lose_round()
+            self._unsent.popleft()
+
+    def _lose_round(self) -> None:
+        if not self.lost:
+            log.warning("MQTT no disponible: las rondas se pierden hasta recuperar la conexion")
+        self.lost += 1
+
+    def _warn_connection(self, message: str) -> None:
+        if message not in self._connection_warnings:
+            self._connection_warnings.add(message)
+            log.warning("%s; se sigue reintentando", message)
+
+    def _on_connect(self, client, userdata, flags, reason_code, properties) -> None:
+        if reason_code.is_failure:
+            self._warn_connection(f"El broker MQTT rechaza la conexion ({reason_code})")
+            return
+        self._connection_warnings.clear()
+        log.info("Conectado a MQTT")
+
+    def _on_connect_fail(self, client, userdata) -> None:
+        self._warn_connection("No se puede conectar con el broker MQTT")
+
+    def _on_disconnect(self, client, userdata, flags, reason_code, properties) -> None:
+        if reason_code.is_failure:
+            self._warn_connection(f"Conexion MQTT perdida ({reason_code})")
+
+
+def connect_publisher(host: str, port: int, topic: str) -> RangePublisher:
+    """Espera un momento al broker y, si no responde, sigue conectando en segundo plano."""
+    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
+    publisher = RangePublisher(client, topic)
+    client.reconnect_delay_set(RETRY_MIN_S, RETRY_MAX_S)
+    client.connect_async(host, port, MQTT_KEEPALIVE_S)
+    client.loop_start()
+    deadline = time.monotonic() + MQTT_STARTUP_WAIT_S
+    while not client.is_connected() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return publisher
+
+
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Publica las medidas MaUWB serie en MQTT")
     parser.add_argument("--port", default=os.getenv("MAUWB_SERIAL_PORT"), required=not os.getenv("MAUWB_SERIAL_PORT"))
@@ -158,20 +250,22 @@ def run(args: argparse.Namespace) -> None:
     open_port = partial(serial.serial_for_url, args.port, baudrate=args.baud, timeout=SERIAL_TIMEOUT_S)
     log.info("Leyendo %s a %d baud -> mqtt://%s:%d/%s",
              args.port, args.baud, args.mqtt_host, args.mqtt_port, args.topic)
+    # El puerto se abre al final para no leer rondas antes de poder publicarlas.
+    publisher = connect_publisher(args.mqtt_host, args.mqtt_port, args.topic)
     try:
-        source = open_port()
-    except (OSError, ValueError) as error:
-        raise SystemExit(_open_error(args.port, error)) from None
-    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
-    client.connect(args.mqtt_host, args.mqtt_port)
-    client.loop_start()
-    for line in read_rounds(open_port, source, args.port):
         try:
-            payload = parse_at_range(line, args.distance_scale)
-        except ValueError as error:
-            log.warning("Medida descartada: %s: %s", error, line[:160])
-            continue
-        client.publish(args.topic, json.dumps(payload))
+            source = open_port()
+        except (OSError, ValueError) as error:
+            raise SystemExit(_open_error(args.port, error)) from None
+        for line in read_rounds(open_port, source, args.port):
+            try:
+                payload = parse_at_range(line, args.distance_scale)
+            except ValueError as error:
+                log.warning("Medida descartada: %s: %s", error, line[:160])
+                continue
+            publisher.publish(payload)
+    finally:
+        publisher.close()
 
 
 def main() -> None:
