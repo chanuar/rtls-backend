@@ -17,6 +17,7 @@ class ConfigTest(unittest.TestCase):
             "RTLS_TAG_HEIGHT": ("nan", "-inf"),
             "RTLS_RANGE_HEIGHT_TOLERANCE": ("nan", "-0.1"),
             "RTLS_MAX_RMS": ("nan", "inf", "0"),
+            "RTLS_MIN_ANCHOR_SPREAD": ("nan", "0"),
             "RTLS_KF_PROCESS_NOISE": ("nan", "inf", "0", "-1"),
             "RTLS_KF_MEAS_NOISE": ("nan", "inf", "0", "-1"),
         }

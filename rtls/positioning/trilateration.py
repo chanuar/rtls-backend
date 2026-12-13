@@ -27,12 +27,17 @@ def trilaterate(
     anchors_xy: np.ndarray,   # shape (N, 2)
     distances: np.ndarray,    # shape (N,) distancias horizontales en metros
     initial_guess: np.ndarray | None = None,
+    min_spread: float = 0.08,
 ) -> tuple[np.ndarray, float]:
     """Devuelve ((x, y), residuo_rms).
 
     residuo_rms es una medida de calidad: metros de desajuste medio entre
     las distancias medidas y la posición estimada. >0.5 m suele indicar
     NLOS (obstáculos) o una medida mala.
+
+    min_spread es la dispersion minima de los anchors a lo ancho de su eje
+    principal, relativa a la dispersion a lo largo (0 = linea, 1 = simetrica).
+    Cerca de 0 el punto reflejado encaja igual de bien y el RMS no lo delata.
     """
     anchors_xy = np.asarray(anchors_xy, dtype=float)
     distances = np.asarray(distances, dtype=float)
@@ -41,8 +46,11 @@ def trilaterate(
         raise ValueError("Se necesitan al menos 3 anchors 2D")
     if distances.shape != (len(anchors_xy),) or not np.isfinite(distances).all() or np.any(distances < 0):
         raise ValueError("Distancias invalidas")
-    if not np.isfinite(anchors_xy).all() or np.linalg.matrix_rank(anchors_xy - anchors_xy.mean(axis=0)) < 2:
-        raise ValueError("Geometria de anchors invalida o colineal")
+    if not np.isfinite(anchors_xy).all():
+        raise ValueError("Geometria de anchors invalida")
+    along, across = np.linalg.svd(anchors_xy - anchors_xy.mean(axis=0), compute_uv=False)
+    if across <= min_spread * along:
+        raise ValueError(f"Geometria de anchors casi colineal (dispersion {across:.2f}/{along:.2f})")
 
     def residuals(p: np.ndarray) -> np.ndarray:
         return np.linalg.norm(anchors_xy - p, axis=1) - distances

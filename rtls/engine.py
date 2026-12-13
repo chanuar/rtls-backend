@@ -334,9 +334,10 @@ class Engine:
             raw_position, rms = trilaterate(
                 anchors_xy, measured,
                 initial_guess=self.last_position.get(tag),
+                min_spread=config.MIN_ANCHOR_SPREAD,
             )
-        except ValueError:
-            log.exception("Trilateracion fallida para %s", tag)
+        except ValueError as error:
+            log.warning("Posicion rechazada para %s: %s", tag, error)
             return
 
         if not math.isfinite(rms) or rms > config.MAX_RMS:

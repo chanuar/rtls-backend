@@ -80,7 +80,7 @@ An accepted round publishes X, Y, timestamp, fit quality and anchor count to `rt
 2. Compare the reported coordinates with those points. Check anchor coordinates, tag height and distance scale before tuning antenna delays.
 3. Repeat with shelving or people between the tag and anchors. Keep these errors separate from the clear-line-of-sight results.
 
-The default solver needs at least three non-collinear anchors. The `quality` field is the root mean square residual in metres before smoothing. It measures how well the ranges agree with the fitted position. Compare with a surveyed point to measure actual position error.
+The default solver needs at least three anchors that are not close to a straight line. With anchors at 0, 3 and 6 m and the middle one only 0.1 m off the line, the mirrored point fits the ranges equally well, so the engine stores the ranges without a position. The check applies to the anchors present in each round. The `quality` field is the root mean square residual in metres before smoothing. It measures how well the ranges agree with the fitted position. Compare with a surveyed point to measure actual position error.
 
 ## Configuration
 
@@ -92,6 +92,7 @@ The default solver needs at least three non-collinear anchors. The `quality` fie
 | `RTLS_RANGE_WINDOW_S` | `2.0` s | Group single-range messages into one position. A cycle number repeated within this time counts as a retransmission |
 | `RTLS_MAX_FUTURE_S` | `2.0` s | Reject a measurement dated further ahead of the engine clock. Smaller leads are stored at receipt time and `raw` keeps the original date |
 | `RTLS_MAX_RMS` | `1.0` m | Reject a fit above this residual |
+| `RTLS_MIN_ANCHOR_SPREAD` | `0.08` | Reject anchors too close to a straight line: spread across the line divided by spread along it |
 | `RTLS_KF_PROCESS_NOISE` / `RTLS_KF_MEAS_NOISE` | `0.5` / `0.3` | Kalman process and measurement noise |
 
 Broker, topic and database settings are listed in [the configuration module](rtls/config.py). The Compose broker uses anonymous access for local development. MQTT runs at QoS 0, so measurements lost during a disconnection leave gaps in history.

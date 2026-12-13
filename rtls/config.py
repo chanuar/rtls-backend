@@ -32,6 +32,8 @@ if MIN_ANCHORS < 3:
     raise ValueError("RTLS_MIN_ANCHORS debe ser >= 3 para posicionar en 2D")
 RANGE_HEIGHT_TOLERANCE = _number("RTLS_RANGE_HEIGHT_TOLERANCE", "0.1", minimum=0)
 MAX_RMS = _number("RTLS_MAX_RMS", "1.0", positive=True)
+# Dispersion transversal/longitudinal minima de los anchors activos (0 = en linea)
+MIN_ANCHOR_SPREAD = _number("RTLS_MIN_ANCHOR_SPREAD", "0.08", positive=True)
 
 KF_PROCESS_NOISE = _number("RTLS_KF_PROCESS_NOISE", "0.5", positive=True)   # m/s²
 KF_MEASUREMENT_NOISE = _number("RTLS_KF_MEAS_NOISE", "0.3", positive=True)  # m
