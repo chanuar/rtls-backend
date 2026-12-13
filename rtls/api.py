@@ -5,17 +5,21 @@ import json
 import logging
 import math
 import sys
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator
+from contextlib import aclosing, asynccontextmanager
 from datetime import datetime
 
 import paho.mqtt.client as mqtt
 import psycopg
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 
 from . import config
 
 log = logging.getLogger("rtls.api")
+
+POSITIONS_PER_CHUNK = 2000
 
 _clients: set[WebSocket] = set()
 _loop: asyncio.AbstractEventLoop | None = None
@@ -75,12 +79,16 @@ async def lifespan(app: FastAPI):
 
 
 @asynccontextmanager
-async def _db_cursor():
+async def _db_cursor(server_side_name: str = ""):
     try:
-        async with await psycopg.AsyncConnection.connect(
-            config.DATABASE_URL, autocommit=True, connect_timeout=3,
-        ) as db, db.cursor() as cur:
-            yield cur
+        db = await psycopg.AsyncConnection.connect(
+            config.DATABASE_URL, autocommit=not server_side_name, connect_timeout=3,
+        )
+        try:
+            async with db.cursor(server_side_name) as cur:
+                yield cur
+        finally:
+            await db.close()
     except (psycopg.OperationalError, psycopg.InterfaceError) as error:
         log.warning("PostgreSQL no disponible: %s", error)
         raise HTTPException(status_code=503, detail="Base de datos no disponible") from error
@@ -117,17 +125,37 @@ async def get_positions(
     start: datetime = Query(..., description="ISO 8601, UTC"),
     end: datetime = Query(..., description="ISO 8601, UTC"),
 ):
-    async with _db_cursor() as cur:
+    body = _position_chunks(tag_id, start, end)
+    await anext(body)
+    return _ClosingStream(body, media_type="application/json")
+
+
+class _ClosingStream(StreamingResponse):
+    """Libera la consulta también cuando el cliente abandona a mitad de envío."""
+
+    async def stream_response(self, send) -> None:
+        async with aclosing(self.body_iterator):
+            await super().stream_response(send)
+
+
+async def _position_chunks(tag_id: str, start: datetime, end: datetime) -> AsyncIterator[str]:
+    """Emite "" cuando la consulta ya responde y después el array JSON por bloques."""
+    async with _db_cursor("positions") as cur:
+        await cur.connection.execute("SET LOCAL idle_in_transaction_session_timeout = '30s'")
         await cur.execute(
+            "SELECT row_to_json(p)::text FROM ("
             "SELECT ts, x, y, quality, n_anchors FROM positions"
-            " WHERE tag_id = %s AND ts BETWEEN %s AND %s ORDER BY ts",
+            " WHERE tag_id = %s AND ts BETWEEN %s AND %s) p ORDER BY ts",
             (tag_id, start, end),
         )
-        rows = await cur.fetchall()
-    return [
-        {"ts": r[0].isoformat(), "x": r[1], "y": r[2], "quality": r[3], "n_anchors": r[4]}
-        for r in rows
-    ]
+        rows = await cur.fetchmany(POSITIONS_PER_CHUNK)
+        yield ""
+        separator = "["
+        while rows:
+            yield separator + ",".join([sample for sample, in rows])
+            separator = ","
+            rows = await cur.fetchmany(POSITIONS_PER_CHUNK)
+        yield "]" if separator == "," else "[]"
 
 
 @app.get("/heatmap")
