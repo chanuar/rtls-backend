@@ -31,7 +31,7 @@
 - Gateway range scale defaults to `0.01` (centimetres to metres). Keep height, range tolerance and filter calibration adjustable; hardware assumptions need measurements.
 - MQTT timestamps must carry a timezone. REST consumers send ISO UTC and the UI displays browser-local time. Reject invalid/non-finite values at input boundaries.
 - Raw `ranges` support diagnosis; `positions` are derived. Do not silently remove data or replace rejected measurements with invented positions. RMS is a solver residual, not measured positional accuracy.
-- A cycle should yield at most one accepted position in the running engine. Rejected positions must not mutate filter state. Current deduplication is in memory, not durable exactly-once processing.
+- A cycle should yield at most one accepted position in the running engine. Rejected positions must not mutate filter state. One engine per database processes rounds, guarded by a PostgreSQL advisory lock, and a stored round is not stored again. A crash can still lose a round.
 - Demo data must require `VITE_DEMO=true`. A failed real connection must never switch to demo. The frontend demo has six synthetic anchors and three tags; it is not the physical five-board installation.
 - Preserve stale/disconnected states, tag/period identity for asynchronous history, and gaps in replay. Current continuity limits target walking, not arbitrary moving objects.
 - Keep keyboard access, labels, focus indicators and reduced-motion behavior when editing UI. User-facing text is Spanish; keep UTF-8 intact.

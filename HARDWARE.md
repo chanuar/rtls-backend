@@ -31,6 +31,29 @@ Measure X, Y and Z in metres to the centre of each anchor antenna from a common 
 
 The [second trial layout](sql/anchors_trial_2026_09_08_02.sql) and its [A1/A2 correction](sql/anchors_trial_2026_09_08_03.sql) document one installation. The engine reloads anchor coordinates when it receives a measurement and resets its tracking state if they have changed.
 
+## Update an existing database
+
+New databases keep one finite position per tag and timestamp. A database created before this rule needs the migration once. Until then, the engine still works and only one instance processes rounds.
+
+Stop the engine. From the backend folder, save a backup outside the repository and list what the migration would change:
+
+```sh
+docker compose exec postgres pg_dump -U rtls -d rtls -Fc -f /tmp/rtls.dump
+docker compose cp postgres:/tmp/rtls.dump ../rtls-before-migration.dump
+docker compose cp sql/. postgres:/tmp/rtls-sql
+docker compose exec postgres psql -v ON_ERROR_STOP=1 -U rtls -d rtls -f /tmp/rtls-sql/check_positions.sql
+```
+
+The check changes nothing. It compares duplicate coordinates in metres and counts positions with NaN or infinite values. If the result looks right, run the migration:
+
+```sh
+docker compose exec postgres psql -v ON_ERROR_STOP=1 -U rtls -d rtls -f /tmp/rtls-sql/migrate_positions.sql
+```
+
+It keeps the first finite copy of each round and moves the others to `positions_archive`. Raw ranges stay as they are. If the check found non-finite positions, the API fails for the periods that contain them. Run `archive_non_finite_positions.sql` the same way to move them to the archive and recover those periods. Both scripts can be repeated safely.
+
+Run one engine per database. A second one waits, warns in its log and takes over if the first stops.
+
 ## Check a range round
 
 The default input topic is `rtls/ranges`. Distances are metres and timestamps include a timezone. An example round:
