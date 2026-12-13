@@ -23,14 +23,31 @@ POSITIONS_PER_CHUNK = 2000
 # PostgreSQL ordena NaN por encima de Infinity y greatest() ignora los NULL.
 FINITE_POSITION = "greatest(abs(x), abs(y), abs(quality)) < 'Infinity'"
 CLIENT_BACKLOG = 256
+MQTT_MAX_RETRY_S = 10
+SHUTDOWN_TIMEOUT_S = 5
 
 _clients: dict[asyncio.Queue[str], asyncio.Task] = {}
 _loop: asyncio.AbstractEventLoop | None = None
 
 
 def _on_mqtt_connect(client, userdata, flags, reason_code, properties) -> None:
-    if not reason_code.is_failure:
-        client.subscribe(f"{config.TOPIC_POSITIONS}/#")
+    if reason_code.is_failure:
+        log.warning("Broker MQTT %s:%d rechaza la conexión: %s",
+                    config.MQTT_HOST, config.MQTT_PORT, reason_code)
+        return
+    client.subscribe(f"{config.TOPIC_POSITIONS}/#")
+    log.info("Directo conectado al broker MQTT %s:%d", config.MQTT_HOST, config.MQTT_PORT)
+
+
+def _on_mqtt_connect_fail(client, userdata) -> None:
+    log.warning("Broker MQTT %s:%d no disponible: sin posiciones en directo, se reintentará",
+                config.MQTT_HOST, config.MQTT_PORT)
+
+
+def _on_mqtt_disconnect(client, userdata, flags, reason_code, properties) -> None:
+    if reason_code.is_failure:
+        log.warning("Conexión perdida con el broker MQTT %s:%d: sin posiciones en directo, se reintentará",
+                    config.MQTT_HOST, config.MQTT_PORT)
 
 
 def _on_mqtt_message(client, userdata, msg) -> None:
@@ -79,11 +96,17 @@ async def lifespan(app: FastAPI):
                            " Arranca la API con: python -m rtls.api")
     m = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
     m.on_connect = _on_mqtt_connect
+    m.on_connect_fail = _on_mqtt_connect_fail
+    m.on_disconnect = _on_mqtt_disconnect
     m.on_message = _on_mqtt_message
-    m.connect(config.MQTT_HOST, config.MQTT_PORT)
+    m.reconnect_delay_set(max_delay=MQTT_MAX_RETRY_S)
+    m.connect_async(config.MQTT_HOST, config.MQTT_PORT)
     m.loop_start()
-    yield
-    m.loop_stop()
+    try:
+        yield
+    finally:
+        m.disconnect()
+        await asyncio.to_thread(m.loop_stop)
 
 
 @asynccontextmanager
@@ -235,4 +258,6 @@ async def _wait_for_disconnect(ws: WebSocket) -> None:
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run(app, port=8000, loop="asyncio:SelectorEventLoop" if sys.platform == "win32" else "auto")
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    uvicorn.run(app, port=8000, loop="asyncio:SelectorEventLoop" if sys.platform == "win32" else "auto",
+                timeout_graceful_shutdown=SHUTDOWN_TIMEOUT_S)
