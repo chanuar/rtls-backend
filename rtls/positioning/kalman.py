@@ -5,11 +5,31 @@ import numpy as np
 
 class KalmanFilter2D:
     def __init__(self, process_noise: float = 0.5, measurement_noise: float = 0.3):
-        self.q = process_noise       # aceleración esperada (m/s²)
+        self.q = process_noise       # densidad de aceleración blanca (m/s^1.5)
         self.r = measurement_noise   # ruido de medida (m)
         self.x: np.ndarray | None = None  # estado [x, y, vx, vy]
         self.P: np.ndarray | None = None
         self._H = np.array([[1, 0, 0, 0], [0, 1, 0, 0]], dtype=float)
+
+    def predict(self, dt: float) -> tuple[np.ndarray, np.ndarray]:
+        """Estado y covarianza dt segundos después, sin modificar el filtro."""
+        dt = max(dt, 1e-3)
+        F = np.array([
+            [1, 0, dt, 0],
+            [0, 1, 0, dt],
+            [0, 0, 1, 0],
+            [0, 0, 0, 1],
+        ], dtype=float)
+        # Aceleración blanca en tiempo continuo: el ruido acumulado en un
+        # intervalo es el mismo con una muestra que con diez.
+        position, cross, velocity = dt**3 / 3, dt**2 / 2, dt
+        Q = self.q**2 * np.array([
+            [position, 0, cross, 0],
+            [0, position, 0, cross],
+            [cross, 0, velocity, 0],
+            [0, cross, 0, velocity],
+        ])
+        return F @ self.x, F @ self.P @ F.T + Q
 
     def update(self, measurement: np.ndarray, dt: float) -> np.ndarray:
         """Incorpora una medida (x, y) tomada dt segundos después de la anterior.
@@ -23,21 +43,7 @@ class KalmanFilter2D:
             self.P = np.diag([self.r**2, self.r**2, 1.0, 1.0])
             return self.x[:2].copy()
 
-        dt = max(dt, 1e-3)
-
-        F = np.array([
-            [1, 0, dt, 0],
-            [0, 1, 0, dt],
-            [0, 0, 1, 0],
-            [0, 0, 0, 1],
-        ], dtype=float)
-        # Ruido de proceso (modelo de aceleración blanca)
-        q = self.q**2
-        G = np.array([[0.5 * dt**2, 0], [0, 0.5 * dt**2], [dt, 0], [0, dt]])
-        Q = G @ G.T * q
-
-        self.x = F @ self.x
-        self.P = F @ self.P @ F.T + Q
+        self.x, self.P = self.predict(dt)
 
         R = np.eye(2) * self.r**2
         y = z - self._H @ self.x

@@ -93,6 +93,7 @@ The default solver needs at least three anchors that are not close to a straight
 | `RTLS_MAX_FUTURE_S` | `2.0` s | Reject a measurement dated further ahead of the engine clock. Smaller leads are stored at receipt time and `raw` keeps the original date |
 | `RTLS_MAX_RMS` | `1.0` m | Reject a fit above this residual |
 | `RTLS_MIN_ANCHOR_SPREAD` | `0.08` | Reject anchors too close to a straight line: spread across the line divided by spread along it |
-| `RTLS_KF_PROCESS_NOISE` / `RTLS_KF_MEAS_NOISE` | `0.5` / `0.3` | Kalman process and measurement noise |
+| `RTLS_KF_PROCESS_NOISE` | `0.5` m/s^1.5 | Expected changes of velocity. Raise it to follow turns faster, lower it to smooth a still tag more. The response to turns and stops stays nearly the same from 1 to 10 Hz |
+| `RTLS_KF_MEAS_NOISE` | `0.3` m | Expected error of each solved position |
 
 Broker, topic and database settings are listed in [the configuration module](rtls/config.py). The Compose broker uses anonymous access for local development. MQTT runs at QoS 0, so measurements lost during a disconnection leave gaps in history.

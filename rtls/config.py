@@ -35,5 +35,5 @@ MAX_RMS = _number("RTLS_MAX_RMS", "1.0", positive=True)
 # Dispersion transversal/longitudinal minima de los anchors activos (0 = en linea)
 MIN_ANCHOR_SPREAD = _number("RTLS_MIN_ANCHOR_SPREAD", "0.08", positive=True)
 
-KF_PROCESS_NOISE = _number("RTLS_KF_PROCESS_NOISE", "0.5", positive=True)   # m/s²
+KF_PROCESS_NOISE = _number("RTLS_KF_PROCESS_NOISE", "0.5", positive=True)   # m/s^1.5
 KF_MEASUREMENT_NOISE = _number("RTLS_KF_MEAS_NOISE", "0.3", positive=True)  # m
