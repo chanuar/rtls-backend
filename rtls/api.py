@@ -55,24 +55,24 @@ def _on_mqtt_message(client, userdata, msg) -> None:
         return
     try:
         if len(msg.payload) > 4096:
-            raise ValueError("position exceeds 4096 bytes")
+            raise ValueError("la posición supera 4096 bytes")
         data = msg.payload.decode("utf-8")
         position = json.loads(data)
         if not isinstance(position, dict):
-            raise ValueError("position must be an object")
+            raise ValueError("la posición debe ser un objeto JSON")
         if not isinstance(position["tag"], str) or not position["tag"].strip():
-            raise ValueError("tag must be nonempty text")
+            raise ValueError("tag debe ser texto no vacío")
         if not isinstance(position["ts"], str) or datetime.fromisoformat(
             position["ts"].replace("Z", "+00:00")
         ).tzinfo is None:
-            raise ValueError("ts must include a timezone")
+            raise ValueError("ts debe incluir zona horaria")
         if any(type(position[key]) not in (int, float) or not math.isfinite(position[key])
                for key in ("x", "y", "quality")) or position["quality"] < 0:
-            raise ValueError("invalid position coordinates or quality")
+            raise ValueError("coordenadas o quality no válidos")
         if type(position["n_anchors"]) is not int or position["n_anchors"] < 3:
-            raise ValueError("n_anchors must be an integer >= 3")
+            raise ValueError("n_anchors debe ser un entero >= 3")
     except (ValueError, TypeError, KeyError, OverflowError, RecursionError) as error:
-        log.warning("Invalid MQTT position discarded: %s", error)
+        log.warning("Posición MQTT no válida descartada: %s", error)
         return
     _loop.call_soon_threadsafe(_broadcast, data)
 
