@@ -5,7 +5,7 @@ Use four fixed Makerfabs MaUWB ESP32S3 boards (A0 through A3) and one mobile tag
 ## Choose one publisher
 
 - **Wi-Fi firmware.** The A0 sketch in the hardware workspace (`arduino/mauwb_a0`) sends ranges directly to MQTT after synchronizing its clock over NTP. Configure the local Wi-Fi network, broker and time server in that workspace. USB can supply power. Leave the Python serial gateway stopped.
-- **USB bridge firmware.** Connect only A0 to the gateway computer. Its firmware must print `AT+RANGE` lines over USB at 115200 baud. Run `python tools/mauwb_gateway.py --port COM5 --mqtt-host localhost`, substituting the actual serial port and broker. Linux serial devices often look like `/dev/ttyACM0`.
+- **USB bridge firmware.** Connect only A0 to the gateway computer. Its firmware must print `AT+RANGE` lines over USB at 115200 baud. Run `python tools/mauwb_gateway.py --port COM5 --mqtt-host localhost`, substituting the actual serial port and broker. Linux serial devices often look like `/dev/ttyACM0`. If the port cannot be opened at startup, the gateway exits and lists the available ports. If A0 is unplugged later, plug it back into the same USB socket and the gateway reopens the port by itself.
 
 A1 through A3 and the mobile tag need power and a UWB radio link. Stop the simulator before publishing physical ranges under T0. The simulator loads anchor coordinates at startup, so restart it after changing the layout.
 
@@ -100,4 +100,4 @@ The default solver needs at least three anchors that are not close to a straight
 
 The tracking defaults come from simulation with 0.1 m of range noise. Confirm them with surveyed points before relying on them. A bias that is present from the first round, or that lasts longer than `RTLS_TRACK_TIMEOUT_S`, still moves the position. At 1 Hz, a single 2 m range error often looks like normal walking and is accepted too.
 
-Broker, topic and database settings are listed in [the configuration module](rtls/config.py). The Compose broker uses anonymous access for local development. MQTT runs at QoS 0, so measurements lost during a disconnection leave gaps in history.
+Broker, topic and database settings are listed in [the configuration module](rtls/config.py). The Compose broker uses anonymous access for local development. MQTT runs at QoS 0, so measurements lost during a disconnection leave gaps in history. The USB gateway logs how many rounds it could not send. Treat that count as a minimum: rounds sent in the last seconds before the broker stops answering can be lost without notice.
