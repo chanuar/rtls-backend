@@ -98,6 +98,6 @@ The default solver needs at least three anchors that are not close to a straight
 | `RTLS_MAX_INNOVATION` | `4` | Reject a position this many standard deviations away from the predicted one. Lower it to reject more bad ranges, at the cost of losing rounds during sharp turns |
 | `RTLS_TRACK_TIMEOUT_S` | `1.5` s | Time without an accepted position after which tracking accepts the next one. Keep it between one and two round intervals at 1 Hz |
 
-The tracking defaults come from simulation with 0.1 m of range noise. Confirm them with surveyed points before relying on them. A bias that is present from the first round, or that lasts longer than `RTLS_TRACK_TIMEOUT_S`, still moves the position.
+The tracking defaults come from simulation with 0.1 m of range noise. Confirm them with surveyed points before relying on them. A bias that is present from the first round, or that lasts longer than `RTLS_TRACK_TIMEOUT_S`, still moves the position. At 1 Hz, a single 2 m range error often looks like normal walking and is accepted too.
 
 Broker, topic and database settings are listed in [the configuration module](rtls/config.py). The Compose broker uses anonymous access for local development. MQTT runs at QoS 0, so measurements lost during a disconnection leave gaps in history.
