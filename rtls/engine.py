@@ -47,6 +47,13 @@ def _id(value: object, name: str) -> str:
     return value.strip()
 
 
+def _tag(value: object) -> str:
+    tag = _id(value, "tag")
+    if not tag.isprintable() or any(character in tag for character in "+#/"):
+        raise ValueError("tag no puede contener +, #, / ni caracteres de control")
+    return tag
+
+
 def _number(value: object, name: str, *, positive: bool = False) -> float:
     result = float(value)
     if not math.isfinite(result) or (positive and result <= 0):
@@ -116,7 +123,7 @@ class Engine:
             log.exception("Error procesando mensaje en %s", msg.topic)
 
     def _handle_cycle(self, payload: dict) -> None:
-        tag = _id(payload.get("tag"), "tag")
+        tag = _tag(payload.get("tag"))
         cycle = _cycle(payload.get("cycle"))
         ts = _timestamp(payload.get("ts"))
         if ts.timestamp() <= self.last_measurement_ts.get(tag, float("-inf")):
@@ -163,7 +170,7 @@ class Engine:
 
     def _handle_range(self, payload: dict) -> None:
         """Compatibilidad con el formato historico de un rango por mensaje."""
-        tag = _id(payload.get("tag"), "tag")
+        tag = _tag(payload.get("tag"))
         anchor = _id(payload.get("anchor"), "anchor")
         distance = _number(payload.get("distance"), "distance", positive=True)
         rssi = None if payload.get("rssi") is None else _number(payload["rssi"], "rssi")
