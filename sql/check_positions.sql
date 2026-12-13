@@ -18,7 +18,9 @@ SELECT tag_id, count(DISTINCT ts) AS rounds, count(*) FILTER (WHERE NOT keep) AS
 FROM position_copies WHERE copies > 1 GROUP BY tag_id ORDER BY tag_id;
 
 \echo 'Las 20 rondas con mas diferencia entre copias'
-SELECT c.tag_id, c.ts, c.id, c.x, c.y, c.quality, c.n_anchors, c.keep, round(c.metres_to_kept::numeric, 3) AS metres_to_kept
+SELECT c.tag_id, c.ts, c.id, round(c.x::numeric, 3) AS x, round(c.y::numeric, 3) AS y,
+       round(c.quality::numeric, 3) AS quality, c.n_anchors, c.keep,
+       round(c.metres_to_kept::numeric, 3) AS metres_to_kept
 FROM position_copies c JOIN (
     SELECT tag_id, ts, max(metres_to_kept) AS spread
     FROM position_copies WHERE copies > 1 GROUP BY tag_id, ts ORDER BY spread DESC NULLS LAST LIMIT 20
