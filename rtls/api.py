@@ -22,8 +22,9 @@ log = logging.getLogger("rtls.api")
 POSITIONS_PER_CHUNK = 2000
 # PostgreSQL ordena NaN por encima de Infinity y greatest() ignora los NULL.
 FINITE_POSITION = "greatest(abs(x), abs(y), abs(quality)) < 'Infinity'"
+CLIENT_BACKLOG = 256
 
-_clients: set[WebSocket] = set()
+_clients: dict[asyncio.Queue[str], asyncio.Task] = {}
 _loop: asyncio.AbstractEventLoop | None = None
 
 
@@ -56,15 +57,17 @@ def _on_mqtt_message(client, userdata, msg) -> None:
     except (ValueError, TypeError, KeyError, OverflowError, RecursionError) as error:
         log.warning("Invalid MQTT position discarded: %s", error)
         return
-    for ws in list(_clients):
-        asyncio.run_coroutine_threadsafe(_safe_send(ws, data), _loop)
+    _loop.call_soon_threadsafe(_broadcast, data)
 
 
-async def _safe_send(ws: WebSocket, data: str) -> None:
-    try:
-        await ws.send_text(data)
-    except Exception:
-        _clients.discard(ws)
+def _broadcast(data: str) -> None:
+    for backlog, sender in list(_clients.items()):
+        try:
+            backlog.put_nowait(data)
+        except asyncio.QueueFull:
+            log.warning("Cliente en directo desconectado: %d posiciones sin recibir", CLIENT_BACKLOG)
+            del _clients[backlog]
+            sender.cancel()
 
 
 @asynccontextmanager
@@ -201,12 +204,29 @@ async def get_heatmap(
 @app.websocket("/ws/positions")
 async def ws_positions(ws: WebSocket):
     await ws.accept()
-    _clients.add(ws)
+    backlog: asyncio.Queue[str] = asyncio.Queue(CLIENT_BACKLOG)
+    sender = asyncio.create_task(_send_positions(ws, backlog))
+    receiver = asyncio.create_task(_wait_for_disconnect(ws))
+    _clients[backlog] = sender
     try:
-        while True:
-            await ws.receive_text()  # keepalive / ignoramos entradas
-    except WebSocketDisconnect:
-        _clients.discard(ws)
+        await asyncio.wait((sender, receiver), return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        _clients.pop(backlog, None)
+        sender.cancel()
+        receiver.cancel()
+        for result in await asyncio.gather(sender, receiver, return_exceptions=True):
+            if isinstance(result, Exception) and not isinstance(result, WebSocketDisconnect):
+                log.warning("Directo interrumpido para un cliente: %r", result)
+
+
+async def _send_positions(ws: WebSocket, backlog: asyncio.Queue[str]) -> None:
+    while True:
+        await ws.send_text(await backlog.get())
+
+
+async def _wait_for_disconnect(ws: WebSocket) -> None:
+    while (await ws.receive())["type"] != "websocket.disconnect":
+        pass
 
 
 if __name__ == "__main__":

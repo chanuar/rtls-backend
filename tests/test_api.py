@@ -2,7 +2,7 @@ import asyncio
 import json
 import unittest
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 from rtls import api
 
@@ -20,22 +20,19 @@ class PositionMessageTest(unittest.IsolatedAsyncioTestCase):
                            ("n_anchors", 2), ("n_anchors", 4.0), ("n_anchors", True)]:
             invalid.append(json.dumps({**position, key: value}).encode())
 
-        clients = [AsyncMock(), AsyncMock()]
+        clients = [asyncio.Queue(), asyncio.Queue()]
         with patch.object(api, "_loop", asyncio.get_running_loop()), \
-                patch.object(api, "_clients", set(clients)):
+                patch.object(api, "_clients", dict.fromkeys(clients)):
             for payload in invalid:
                 with self.subTest(payload=payload[:80]), self.assertLogs("rtls.api", "WARNING"):
                     await asyncio.to_thread(api._on_mqtt_message, None, None,
                                             SimpleNamespace(payload=payload))
-                for client in clients:
-                    client.send_text.assert_not_called()
+                await asyncio.sleep(0)
+                self.assertTrue(all(client.empty() for client in clients))
 
-            delivered = [asyncio.Event() for _ in clients]
-            for client, event in zip(clients, delivered):
-                client.send_text.side_effect = lambda _, event=event: event.set()
             data = json.dumps(position)
             await asyncio.to_thread(api._on_mqtt_message, None, None,
                                     SimpleNamespace(payload=data.encode()))
-            await asyncio.wait_for(asyncio.gather(*(event.wait() for event in delivered)), timeout=1)
             for client in clients:
-                client.send_text.assert_awaited_once_with(data)
+                self.assertEqual(await asyncio.wait_for(client.get(), timeout=1), data)
+                self.assertTrue(client.empty())
