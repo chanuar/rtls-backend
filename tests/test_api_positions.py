@@ -1,6 +1,7 @@
 import asyncio
 import json
 import unittest
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import psycopg
@@ -89,6 +90,22 @@ class PositionStreamTest(unittest.IsolatedAsyncioTestCase):
         await self.request(disconnect=asyncio.Event())
         self.cur.fetchmany.assert_awaited_once()
         self.db.close.assert_awaited_once()
+
+    async def test_non_finite_samples_are_left_out_and_counted(self):
+        self.cur.fetchmany = AsyncMock(side_effect=[[(None,), (None,)], [sample(1), (None,), sample(2)], []])
+        with self.assertLogs("rtls.api", "WARNING") as logs:
+            await self.request()
+        self.assertEqual(json.loads(self.body), [json.loads(text) for text, in (sample(1), sample(2))])
+        self.assertIn("3 posiciones no finitas", logs.output[0])
+        self.assertIn("T0", logs.output[0])
+
+    async def test_heatmap_counts_non_finite_samples_apart(self):
+        self.cur.fetchall = AsyncMock(return_value=[(1, 2, 5), (None, None, 3)])
+        start = datetime(2026, 12, 12, tzinfo=timezone.utc)
+        with self.assertLogs("rtls.api", "WARNING") as logs:
+            heatmap = await api.get_heatmap(start, start, 0.5)
+        self.assertEqual(heatmap, {"cell": 0.5, "bins": [{"cx": 1, "cy": 2, "count": 5}]})
+        self.assertIn("3 posiciones no finitas", logs.output[0])
 
 
 if __name__ == "__main__":

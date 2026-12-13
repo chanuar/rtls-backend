@@ -20,6 +20,8 @@ from . import config
 log = logging.getLogger("rtls.api")
 
 POSITIONS_PER_CHUNK = 2000
+# PostgreSQL ordena NaN por encima de Infinity y greatest() ignora los NULL.
+FINITE_POSITION = "greatest(abs(x), abs(y), abs(quality)) < 'Infinity'"
 
 _clients: set[WebSocket] = set()
 _loop: asyncio.AbstractEventLoop | None = None
@@ -103,6 +105,15 @@ app.add_middleware(
 )
 
 
+def _warn_omitted_positions(count: int, tag_id: str | None, start: datetime, end: datetime) -> None:
+    if count:
+        log.warning(
+            "%d posiciones no finitas omitidas (tag %s, de %s a %s). Siguen guardadas;"
+            " para localizarlas: SELECT * FROM positions WHERE NOT (%s)",
+            count, tag_id or "cualquiera", start.isoformat(), end.isoformat(), FINITE_POSITION,
+        )
+
+
 @app.get("/anchors")
 async def get_anchors():
     async with _db_cursor() as cur:
@@ -143,7 +154,7 @@ async def _position_chunks(tag_id: str, start: datetime, end: datetime) -> Async
     async with _db_cursor("positions") as cur:
         await cur.connection.execute("SET LOCAL idle_in_transaction_session_timeout = '30s'")
         await cur.execute(
-            "SELECT row_to_json(p)::text FROM ("
+            f"SELECT CASE WHEN {FINITE_POSITION} THEN row_to_json(p)::text END FROM ("
             "SELECT ts, x, y, quality, n_anchors FROM positions"
             " WHERE tag_id = %s AND ts BETWEEN %s AND %s) p ORDER BY ts",
             (tag_id, start, end),
@@ -151,10 +162,15 @@ async def _position_chunks(tag_id: str, start: datetime, end: datetime) -> Async
         rows = await cur.fetchmany(POSITIONS_PER_CHUNK)
         yield ""
         separator = "["
+        omitted = 0
         while rows:
-            yield separator + ",".join([sample for sample, in rows])
-            separator = ","
+            samples = [sample for sample, in rows if sample is not None]
+            omitted += len(rows) - len(samples)
+            if samples:
+                yield separator + ",".join(samples)
+                separator = ","
             rows = await cur.fetchmany(POSITIONS_PER_CHUNK)
+        _warn_omitted_positions(omitted, tag_id, start, end)
         yield "]" if separator == "," else "[]"
 
 
@@ -170,13 +186,16 @@ async def get_heatmap(
     params: list = [cell, cell, start, end] + ([tag_id] if tag_id else [])
     async with _db_cursor() as cur:
         await cur.execute(
-            f"SELECT floor(x / %s)::int AS cx, floor(y / %s)::int AS cy, count(*)"
+            f"SELECT floor(CASE WHEN {FINITE_POSITION} THEN x END / %s)::int AS cx,"
+            f" floor(CASE WHEN {FINITE_POSITION} THEN y END / %s)::int AS cy, count(*)"
             f" FROM positions WHERE ts BETWEEN %s AND %s{filt}"
             f" GROUP BY cx, cy",
             params,
         )
         rows = await cur.fetchall()
-    return {"cell": cell, "bins": [{"cx": r[0], "cy": r[1], "count": r[2]} for r in rows]}
+    _warn_omitted_positions(sum(r[2] for r in rows if r[0] is None), tag_id, start, end)
+    return {"cell": cell, "bins": [{"cx": r[0], "cy": r[1], "count": r[2]}
+                                   for r in rows if r[0] is not None]}
 
 
 @app.websocket("/ws/positions")
