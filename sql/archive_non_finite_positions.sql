@@ -1,5 +1,5 @@
 -- Opcional, despues de migrate_positions.sql: mueve a positions_archive las posiciones no finitas
--- para que la API pueda volver a devolver esos periodos. No toca ranges. Se puede repetir.
+-- para que la API deje de omitirlas y avisar en cada consulta. No toca ranges. Se puede repetir.
 BEGIN;
 SET LOCAL lock_timeout = '10s';
 WITH moved AS (

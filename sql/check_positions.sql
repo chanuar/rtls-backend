@@ -27,7 +27,7 @@ FROM position_copies c JOIN (
 ) AS widest USING (tag_id, ts)
 ORDER BY widest.spread DESC NULLS LAST, c.tag_id, c.ts, c.keep DESC, c.id;
 
-\echo 'Posiciones no finitas por tag: la API no puede devolver los periodos que las contienen'
+\echo 'Posiciones no finitas por tag: la API las omite y avisa en su registro'
 SELECT tag_id, count(*) AS rows, min(ts) AS first_ts, max(ts) AS last_ts
 FROM position_copies WHERE NOT finite GROUP BY tag_id ORDER BY tag_id;
 

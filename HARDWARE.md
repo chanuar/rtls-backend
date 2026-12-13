@@ -50,7 +50,7 @@ The check changes nothing. It compares duplicate coordinates in metres and count
 docker compose exec postgres psql -v ON_ERROR_STOP=1 -U rtls -d rtls -f /tmp/rtls-sql/migrate_positions.sql
 ```
 
-It keeps the first finite copy of each round and moves the others to `positions_archive`. Raw ranges stay as they are. If the check found non-finite positions, the API fails for the periods that contain them. Run `archive_non_finite_positions.sql` the same way to move them to the archive and recover those periods. Both scripts can be repeated safely.
+It keeps the first finite copy of each round and moves the others to `positions_archive`. Raw ranges stay as they are. If the check found non-finite positions, the API leaves them out and logs a warning each time. Run `archive_non_finite_positions.sql` the same way to move them to the archive. Both scripts can be repeated safely.
 
 Run one engine per database. A second one waits, warns in its log and takes over if the first stops.
 
