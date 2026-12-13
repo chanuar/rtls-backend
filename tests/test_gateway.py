@@ -1,12 +1,12 @@
 import json
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import paho.mqtt.client as mqtt
 import serial
 
-from tools import mauwb_gateway
+from tools import mauwb_gateway, simulator
 
 
 def range_line(sequence):
@@ -27,6 +27,8 @@ class Clock:
 
     def monotonic(self):
         return self.now
+
+    time = monotonic
 
     def sleep(self, seconds):
         self.waits.append(seconds)
@@ -201,6 +203,23 @@ class PublicationTest(GatewayTest):
         queued.rc = mqtt.MQTT_ERR_CONN_LOST
         with self.assertLogs(mauwb_gateway.log) as logs:
             publisher.close()
+        self.assertIn("Rondas perdidas: 2", logs.output[-1])
+
+
+class SimulatorTest(unittest.TestCase):
+    def test_starts_without_broker_and_reports_the_lost_rounds_on_ctrl_c(self):
+        client = FakeClient([(False, mqtt.MQTT_ERR_NO_CONN)])
+        client.connect = MagicMock(side_effect=ConnectionRefusedError)
+        db = MagicMock()
+        db.__enter__.return_value.cursor.return_value.__enter__.return_value.fetchall.return_value = [
+            ("A0", 0.0, 0.0, 0.8), ("A1", 5.0, 0.0, 0.8), ("A2", 5.0, 4.0, 0.8), ("A3", 0.0, 4.0, 0.8)]
+        with (patch("tools.simulator.psycopg.connect", return_value=db),
+              patch("paho.mqtt.client.Client", return_value=client),
+              patch("tools.simulator.time", Clock(interrupt_after=2)),
+              patch.object(mauwb_gateway, "time", Clock()),
+              patch("builtins.print"),
+              self.assertLogs(mauwb_gateway.log) as logs):
+            simulator.main()
         self.assertIn("Rondas perdidas: 2", logs.output[-1])
 
 

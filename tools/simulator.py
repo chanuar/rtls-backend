@@ -1,15 +1,15 @@
 from __future__ import annotations
 
-import json
+import logging
 import math
 import random
 import time
 from datetime import datetime, timezone
 
-import paho.mqtt.client as mqtt
 import psycopg
 
 from rtls import config
+from tools.mauwb_gateway import connect_publisher
 
 NOISE_STD = 0.10
 UPDATE_PERIOD = 1.0
@@ -55,27 +55,35 @@ class WalkingTag:
         }
 
 
+def publish_walk(tag: WalkingTag) -> None:
+    publisher = connect_publisher(config.MQTT_HOST, config.MQTT_PORT, config.TOPIC_RANGES)
+    last = time.time()
+    sequence = 0
+    try:
+        while True:
+            now = time.time()
+            tag.step(now - last)
+            last = now
+            publisher.publish(tag.cycle(sequence))
+            sequence = (sequence + 1) % 256
+            time.sleep(UPDATE_PERIOD)
+    finally:
+        publisher.close()
+
+
 def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     with psycopg.connect(config.DATABASE_URL) as db, db.cursor() as cur:
         cur.execute("SELECT id, x, y, z FROM anchors WHERE id IN ('A0', 'A1', 'A2', 'A3') ORDER BY id")
         anchors = {row[0]: tuple(row[1:]) for row in cur.fetchall()}
     if len(anchors) != 4 or not all(math.isfinite(v) for xyz in anchors.values() for v in xyz):
         raise ValueError("Se necesitan coordenadas finitas de A0-A3 en PostgreSQL")
-    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
-    client.connect(config.MQTT_HOST, config.MQTT_PORT)
-    client.loop_start()
     tag = WalkingTag("T0", anchors)
     print(f"Simulando T0 con 4 anchors -> mqtt://{config.MQTT_HOST}:{config.MQTT_PORT}/{config.TOPIC_RANGES} (Ctrl+C para parar)")
-
-    last = time.time()
-    sequence = 0
-    while True:
-        now = time.time()
-        tag.step(now - last)
-        last = now
-        client.publish(config.TOPIC_RANGES, json.dumps(tag.cycle(sequence)))
-        sequence = (sequence + 1) % 256
-        time.sleep(UPDATE_PERIOD)
+    try:
+        publish_walk(tag)
+    except KeyboardInterrupt:
+        print("Simulador detenido")
 
 
 if __name__ == "__main__":
