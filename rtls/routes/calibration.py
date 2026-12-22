@@ -4,13 +4,12 @@ import json
 from dataclasses import replace
 
 import psycopg
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from .. import calibration, config
 from ..api_db import db_cursor
 from ..calibration import Calibration
-from .local_writes import require_local_origin
 
 router = APIRouter()
 
@@ -70,7 +69,7 @@ async def get_calibration():
         return await _state(cur)
 
 
-@router.post("/calibration", dependencies=[Depends(require_local_origin)])
+@router.post("/calibration")
 async def apply_calibration(body: CalibrationInput):
     anchors = {anchor.id: (anchor.x, anchor.y, anchor.z) for anchor in body.anchors}
     if len(anchors) != len(body.anchors):
@@ -79,7 +78,7 @@ async def apply_calibration(body: CalibrationInput):
     return await _apply(body.base_version, anchors, body.tag_height, note, None)
 
 
-@router.post("/calibration/{version}/restore", dependencies=[Depends(require_local_origin)])
+@router.post("/calibration/{version}/restore")
 async def restore_calibration(version: int, body: RestoreInput):
     async with db_cursor() as cur:
         await cur.execute("SELECT tag_height, anchors FROM calibrations WHERE id = %s", (version,))

@@ -23,7 +23,7 @@ def sent_diagnostics(engine):
     return _payloads(engine, config.TOPIC_DIAGNOSTICS)
 
 
-async def request(method, path, body=None, *, origin=None, database_url=None):
+async def request(method, path, body=None, *, origin=None, host="localhost:8000", database_url=None):
     """Peticion a la aplicacion ASGI. Devuelve estado y cuerpo (JSON si lo es)."""
     from unittest.mock import patch
     from urllib.parse import unquote
@@ -43,7 +43,7 @@ async def request(method, path, body=None, *, origin=None, database_url=None):
     async def send(message):
         messages.append(message)
 
-    headers = [(b"content-type", b"application/json")] + ([(b"origin", origin.encode())] if origin else [])
+    headers = [(b"host", host.encode()), (b"content-type", b"application/json")] + ([(b"origin", origin.encode())] if origin else [])
     with patch.object(config, "DATABASE_URL", database_url or config.DATABASE_URL):
         await api.app({"type": "http", "asgi": {"spec_version": "2.3"}, "method": method, "scheme": "http",
                        "path": unquote(path), "raw_path": path.encode(), "root_path": "", "headers": headers,

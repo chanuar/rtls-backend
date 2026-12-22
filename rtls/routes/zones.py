@@ -3,13 +3,12 @@ from __future__ import annotations
 import json
 from itertools import combinations
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from .. import calibration
 from ..api_db import db_cursor
 from .calibration import Finite, current
-from .local_writes import require_local_origin
 
 router = APIRouter()
 
@@ -70,7 +69,7 @@ async def get_zones():
         return await _state(cur)
 
 
-@router.put("/zones", dependencies=[Depends(require_local_origin)])
+@router.put("/zones")
 async def put_zones(body: ZonesInput):
     try:
         validate(body.zones)

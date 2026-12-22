@@ -13,10 +13,12 @@ import paho.mqtt.client as mqtt
 from fastapi import FastAPI, Query, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
+from pydantic import AwareDatetime
 
 from . import config
 from .api_db import db_cursor
 from .live import LiveFeed
+from .local_only import LOCAL_ORIGIN, LocalOnly
 from .routes import calibration, diagnostics, health, sessions, zones
 
 log = logging.getLogger("rtls.api")
@@ -127,10 +129,11 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="RTLS UWB API", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # restringir en producción al dominio del frontend
+    allow_origin_regex=LOCAL_ORIGIN,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(LocalOnly)
 for routes in (calibration, diagnostics, health, sessions, zones):
     app.include_router(routes.router)
 
@@ -163,8 +166,8 @@ async def get_tags():
 @app.get("/positions/{tag_id}")
 async def get_positions(
     tag_id: str,
-    start: datetime = Query(..., description="ISO 8601, UTC"),
-    end: datetime = Query(..., description="ISO 8601, UTC"),
+    start: AwareDatetime,
+    end: AwareDatetime,
 ):
     body = _position_chunks(tag_id, start, end)
     await anext(body)
@@ -206,8 +209,8 @@ async def _position_chunks(tag_id: str, start: datetime, end: datetime) -> Async
 
 @app.get("/heatmap")
 async def get_heatmap(
-    start: datetime = Query(...),
-    end: datetime = Query(...),
+    start: AwareDatetime,
+    end: AwareDatetime,
     cell: float = Query(0.5, gt=0.05, le=5, description="Tamaño de celda en metros"),
     tag_id: str | None = None,
 ):

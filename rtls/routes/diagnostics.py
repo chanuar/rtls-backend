@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
 
-from fastapi import APIRouter, Query, WebSocket
+from fastapi import APIRouter, WebSocket
+from pydantic import AwareDatetime
 
 from ..api_db import db_cursor
 from ..live import LiveFeed
@@ -67,7 +67,7 @@ async def ws_diagnostics(ws: WebSocket):
 
 
 @router.get("/diagnostics/{tag_id}/period")
-async def get_period(tag_id: str, start: datetime = Query(...), end: datetime = Query(...)):
+async def get_period(tag_id: str, start: AwareDatetime, end: AwareDatetime):
     """Resultado de las rondas guardadas y ajuste de cada anchor en las aceptadas."""
     async with db_cursor(transaction=True) as cur:
         await cur.execute(f"SET LOCAL statement_timeout = '{PERIOD_TIMEOUT}'")

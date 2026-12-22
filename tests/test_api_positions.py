@@ -42,7 +42,8 @@ class PositionStreamTest(unittest.IsolatedAsyncioTestCase):
         self.messages = []
         await asyncio.wait_for(api.app({
             "type": "http", "asgi": {"spec_version": "2.3"}, "method": "GET", "scheme": "http",
-            "path": "/positions/T0", "raw_path": b"/positions/T0", "root_path": "", "headers": [],
+            "path": "/positions/T0", "raw_path": b"/positions/T0", "root_path": "",
+            "headers": [(b"host", b"localhost")],
             "query_string": b"start=2026-12-12T10:00:00Z&end=2026-12-12T11:00:00Z",
         }, receive, send), timeout=5)
 

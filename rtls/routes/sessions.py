@@ -8,7 +8,7 @@ from dataclasses import asdict, replace
 from datetime import datetime, timedelta, timezone
 
 import numpy as np
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, HTTPException, Response
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 from .. import calibration
@@ -19,7 +19,6 @@ from ..positioning.estimate import ACCEPTED, Settings
 from ..replay import Round, RoundResult, replay
 from . import health
 from .calibration import current
-from .local_writes import require_local_origin
 
 router = APIRouter()
 
@@ -144,7 +143,7 @@ async def _listed(limit: int | None) -> list[dict]:
         return [await _describe(cur, row) for row in await cur.fetchall()]
 
 
-@router.post("/sessions", status_code=201, dependencies=[Depends(require_local_origin)])
+@router.post("/sessions", status_code=201)
 async def create_session(body: SessionInput):
     start, end = body.period(datetime.now(timezone.utc))
     settings = health.engine_settings(start)
@@ -158,7 +157,7 @@ async def create_session(body: SessionInput):
         return await _describe(cur, await cur.fetchone())
 
 
-@router.delete("/sessions/{session_id}", status_code=204, dependencies=[Depends(require_local_origin)])
+@router.delete("/sessions/{session_id}", status_code=204)
 async def delete_session(session_id: int):
     """Quita la prueba de la lista. Las rondas y posiciones grabadas se conservan."""
     async with db_cursor(transaction=True) as cur:
@@ -207,7 +206,7 @@ async def get_sessions_csv():
         *(f"raw_{name}_m" for name in metrics)], lines)
 
 
-@router.post("/sessions/{session_id}/replay", dependencies=[Depends(require_local_origin)])
+@router.post("/sessions/{session_id}/replay")
 async def replay_session(session_id: int, body: ReplayInput):
     """Recalcula las mismas medidas con los ajustes de referencia y con los cambiados. No guarda ni publica nada."""
     if _replaying.locked():
