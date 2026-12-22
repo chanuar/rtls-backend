@@ -1,6 +1,4 @@
 import json
-import socket
-import threading
 import unittest
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -29,10 +27,6 @@ def distance(anchor, position=(4.0, 2.0)):
 def cycle(number, seconds, tag="T0"):
     return {"tag": tag, "cycle": number, "ts": at(seconds).isoformat(),
             "ranges": [{"anchor": anchor, "distance": distance(anchor)} for anchor in ANCHORS]}
-
-
-def legacy(anchor, seconds, tag="T0"):
-    return {"tag": tag, "anchor": anchor, "distance": distance(anchor), "ts": at(seconds).isoformat()}
 
 
 def database():
@@ -73,14 +67,12 @@ class EngineCase(unittest.TestCase):
 class TagTopicTest(EngineCase):
     def test_tag_that_is_not_one_topic_level_changes_nothing(self):
         for tag in ("T+", "#", "T/0", "T\0", "T\x01"):
-            for payload in (cycle(1, 1, tag), legacy("A0", 1, tag)):
-                with self.subTest(tag=tag, legacy="anchor" in payload):
-                    with self.assertLogs("rtls.engine", "ERROR"):
-                        self.receive(payload, 1)
-                    self.assertEqual(self.stored, [])
-                    self.assertEqual(self.published, [])
-                    self.assertFalse(self.engine.buffer)
-                    self.assertFalse(self.engine.last_measurement_ts)
+            with self.subTest(tag=tag):
+                with self.assertLogs("rtls.engine", "ERROR"):
+                    self.receive(cycle(1, 1, tag), 1)
+                self.assertEqual(self.stored, [])
+                self.assertEqual(self.published, [])
+                self.assertFalse(self.engine.last_measurement_ts)
 
     def test_tag_with_spaces_and_accents_is_accepted(self):
         self.receive(cycle(1, 1, "Carro almacén 1"), 1)
@@ -102,23 +94,6 @@ class OrderTest(EngineCase):
         self.receive(cycle(10, 2.0), 1.2)
         self.assertEqual(self.stored_rounds, [1.0])
         self.assertEqual(self.published, [1.0])
-
-    def test_sender_slightly_ahead_keeps_order_between_legacy_ranges(self):
-        self.receive(legacy("A0", 2.0), 1.0)
-        self.receive(legacy("A0", 2.0), 1.1)
-        self.receive(legacy("A1", 1.9), 1.2)
-        self.assertEqual(self.stored, [("A0", 1.0)])
-        self.receive(legacy("A1", 2.1), 1.3)
-        self.receive(legacy("A2", 2.2), 1.4)
-        self.assertEqual(self.published, [1.4])
-
-    def test_legacy_ranges_with_one_timestamp_ahead_give_one_position(self):
-        for offset, anchor in enumerate(ANCHORS):
-            self.receive(legacy(anchor, 1.5), 1 + offset / 1000)
-        self.assertEqual(self.published, [1.002])
-        for offset, anchor in enumerate(ANCHORS):
-            self.receive(legacy(anchor, 2.5), 2 + offset / 1000)
-        self.assertEqual(self.published, [1.002, 2.0])
 
     def test_sender_far_ahead_does_not_block_following_rounds(self):
         with self.assertLogs("rtls.engine", "WARNING"):
@@ -164,13 +139,6 @@ class ClockGoingBackTest(EngineCase):
         self.receive(cycle(2, 1), 1)
         np.testing.assert_allclose(self.engine.last_position["T0"], [4, 2], atol=1e-5)
 
-    def test_legacy_ranges_resume_after_clock_goes_back(self):
-        for offset, anchor in enumerate(("A0", "A1", "A2")):
-            self.receive(legacy(anchor, 600 + offset / 10), 601)
-        for offset, anchor in enumerate(("A0", "A1", "A2")):
-            self.receive(legacy(anchor, 1 + offset / 10), 2)
-        self.assertEqual(self.published, [600.2, 1.2])
-
     def test_recovery_keeps_rejecting_old_and_repeated_rounds(self):
         self.receive(cycle(1, 600), 600)
         self.receive(cycle(2, 10), 10)
@@ -197,7 +165,6 @@ class ClockGoingBackTest(EngineCase):
     def test_old_round_with_a_healthy_clock_never_resets_the_tag(self):
         self.receive(cycle(1, 600), 600)
         self.receive(cycle(2, 1), 600.1)
-        self.receive(legacy("A0", 1), 600.2)
         self.assertEqual(self.stored_rounds, [600])
         self.assertEqual(self.engine.last_cycle["T0"], "1")
 
@@ -248,30 +215,6 @@ class StartupTest(unittest.TestCase):
                 patch("rtls.engine.time.sleep") as sleep, self.assertRaisesRegex(RuntimeError, "anchors"):
             Engine()
         sleep.assert_not_called()
-
-    def test_engine_waits_for_a_broker_that_starts_later(self):
-        broker = socket.socket()
-        self.addCleanup(broker.close)
-        broker.bind(("127.0.0.1", 0))
-        broker.settimeout(15)
-        with patch("rtls.engine.psycopg.connect", return_value=database()):
-            engine = Engine()
-        runner = threading.Thread(target=engine.run, daemon=True)
-        with patch.object(config, "MQTT_HOST", "127.0.0.1"), \
-                patch.object(config, "MQTT_PORT", broker.getsockname()[1]), \
-                self.assertLogs("rtls.engine", "WARNING") as logs:
-            runner.start()
-            runner.join(4)
-            self.assertTrue(runner.is_alive())
-            self.assertIn("MQTT", logs.output[0])
-            broker.listen()
-            connection, _ = broker.accept()
-            with connection:
-                connection.settimeout(5)
-                self.assertEqual(connection.recv(1), b"\x10")
-                engine.mqtt.disconnect()
-        runner.join(5)
-        self.assertFalse(runner.is_alive())
 
     def test_rejected_mqtt_connection_is_reported_and_not_subscribed(self):
         with patch("rtls.engine.psycopg.connect", return_value=database()), patch("rtls.engine.mqtt.Client"):

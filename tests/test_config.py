@@ -14,6 +14,7 @@ class ConfigTest(unittest.TestCase):
     def test_tuning_values_must_be_finite_and_within_limits(self):
         invalid = {
             "RTLS_RANGE_WINDOW_S": ("nan", "inf", "0"),
+            "RTLS_MAX_FUTURE_S": ("nan", "inf", "-1"),
             "RTLS_TAG_HEIGHT": ("nan", "-inf"),
             "RTLS_RANGE_HEIGHT_TOLERANCE": ("nan", "-0.1"),
             "RTLS_MAX_RMS": ("nan", "inf", "0"),

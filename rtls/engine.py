@@ -1,11 +1,4 @@
-"""Motor MQTT -> trilateracion -> PostgreSQL -> MQTT.
-
-El formato recomendado agrupa en un ciclo todas las distancias que entrega el
-MaUWB. El formato antiguo de una distancia por mensaje sigue aceptado para no
-romper clientes existentes.
-
-Ejecutar: python -m rtls.engine
-"""
+"""Motor MQTT -> trilateracion -> PostgreSQL -> MQTT. Cada mensaje trae una ronda completa de distancias."""
 from __future__ import annotations
 
 import json
@@ -107,13 +100,11 @@ def _iso(value: datetime | None) -> str | None:
 class Engine:
     def __init__(self) -> None:
         self._open_db()
-        self.buffer: dict[str, dict[str, tuple[float, float]]] = defaultdict(dict)
         self.filters: dict[str, KalmanFilter2D] = defaultdict(lambda: Settings.from_config().new_filter())
         self.last_position_ts: dict[str, float] = {}
         self.last_position: dict[str, np.ndarray] = {}
         self.last_cycle: dict[str, str] = {}
         self.last_measurement_ts: dict[str, float] = {}
-        self.last_legacy_fix_ts: dict[str, float] = {}
         self.discards: dict[tuple[str, str], tuple[float, int]] = {}
         self.locked_db: psycopg.Connection | None = None
         self.next_warning: dict[str, float] = {}
@@ -194,7 +185,6 @@ class Engine:
         moved = (current.anchors, current.tag_height) != (self.calibration.anchors, self.calibration.tag_height)
         self.calibration = current
         if moved:
-            self.buffer.clear()
             self.filters.clear()
             self.last_position.clear()
             log.info("Calibracion %d aplicada; filtros reiniciados", current.version)
@@ -223,10 +213,7 @@ class Engine:
             if self.db.closed:
                 self.db = self._connect_db()
             self._apply_calibration(self._load_calibration())
-            if "ranges" in payload:
-                self._handle_cycle(payload)
-            else:
-                self._handle_range(payload)
+            self._handle_cycle(payload)
         except (psycopg.OperationalError, psycopg.InterfaceError):
             self.db.close()
             log.exception("Conexion PostgreSQL perdida; se reintentara con el siguiente mensaje")
@@ -283,8 +270,8 @@ class Engine:
             "El reloj del motor ha retrocedido: la ultima medida de %s queda %.1f s en el futuro;"
             " se reinicia su seguimiento", tag, last - now.timestamp(),
         )
-        for state in (self.buffer, self.filters, self.last_position, self.last_position_ts,
-                      self.last_cycle, self.last_measurement_ts, self.last_legacy_fix_ts):
+        for state in (self.filters, self.last_position, self.last_position_ts,
+                      self.last_cycle, self.last_measurement_ts):
             state.pop(tag, None)
 
     def _handle_cycle(self, payload: dict) -> None:
@@ -362,36 +349,6 @@ class Engine:
                             "reason": None if used else "impossible_range", "residual": residual})
         return details
 
-    def _handle_range(self, payload: dict) -> None:
-        """Compatibilidad con el formato historico de un rango por mensaje."""
-        tag = _tag(payload.get("tag"))
-        anchor = _id(payload.get("anchor"), "anchor")
-        distance = _number(payload.get("distance"), "distance", positive=True)
-        rssi = None if payload.get("rssi") is None else _number(payload["rssi"], "rssi")
-        now = datetime.now(timezone.utc)
-        sent_at = _timestamp(payload.get("ts"), now)
-        ts = min(sent_at, now)
-        measured_at = sent_at.timestamp()
-        self._recover_from_clock_step(tag, now)
-        if (measured_at < self.last_measurement_ts.get(tag, float("-inf"))
-                or measured_at <= self.buffer[tag].get(anchor, (float("-inf"), 0))[0]):
-            self._discard(payload, STALE, "ts no posterior a la anterior", sent_at)
-            return
-        if anchor not in self.anchors:
-            log.warning("Rango de anchor desconocido %s ignorado", anchor)
-            self._report_discard(payload, INVALID_INPUT, f"anchor desconocido: {anchor}")
-            return
-
-        if not self._store_ranges(tag, [(tag, anchor, ts, distance, rssi, json.dumps(payload))]):
-            return
-        self.last_measurement_ts[tag] = measured_at
-        horizontal = self._horizontal(tag, {anchor: distance})
-        if not horizontal:
-            self.buffer[tag].pop(anchor, None)
-            return
-        self.buffer[tag][anchor] = (measured_at, horizontal[anchor])
-        self._try_position(tag, ts, measured_at)
-
     def _warn(self, message: str, *args: object) -> None:
         now = time.monotonic()
         if now >= self.next_warning.get(message, 0.0):
@@ -435,21 +392,8 @@ class Engine:
         self.last_round_at = rows[0][2]
         return True
 
-    def _try_position(self, tag: str, ts: datetime, now: float) -> None:
-        fresh = {
-            anchor: (measured_at, distance)
-            for anchor, (measured_at, distance) in self.buffer[tag].items()
-            if 0 <= now - measured_at <= config.RANGE_WINDOW_S
-        }
-        self.buffer[tag] = fresh
-        if len(fresh) < config.MIN_ANCHORS or self.last_legacy_fix_ts.get(tag) == now:
-            return
-        self._calculate_position(tag, ts, {anchor: value[1] for anchor, value in fresh.items()})
-        if self.last_position_ts.get(tag) == ts.timestamp():
-            self.last_legacy_fix_ts[tag] = now
-
     def _calculate_position(
-        self, tag: str, ts: datetime, horizontal: dict[str, float], cycle: str | None = None, source: str | None = None,
+        self, tag: str, ts: datetime, horizontal: dict[str, float], cycle: str, source: str | None,
     ) -> Estimate:
         now = ts.timestamp()
         if now <= self.last_position_ts.get(tag, float("-inf")):
@@ -484,7 +428,7 @@ class Engine:
         return result
 
     def _store_result(
-        self, tag: str, ts: datetime, n_anchors: int, cycle: str | None, source: str | None, result: Estimate,
+        self, tag: str, ts: datetime, n_anchors: int, cycle: str, source: str | None, result: Estimate,
     ) -> bool:
         """Guarda juntos la posicion y el resultado de la ronda. False si la posicion ya existia."""
         raw = [None, None] if result.raw is None else [_finite(value) for value in result.raw]

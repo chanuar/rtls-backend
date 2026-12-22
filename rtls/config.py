@@ -23,7 +23,7 @@ DATABASE_URL = os.getenv(
     "postgresql://rtls:rtls@localhost:5432/rtls",
 )
 
-# Ventana temporal (s) para agrupar rangos de un tag antes de trilaterar
+# Un numero de ronda repetido dentro de este tiempo (s) es una retransmision
 RANGE_WINDOW_S = _number("RTLS_RANGE_WINDOW_S", "2.0", positive=True)
 # Adelanto máximo (s) de ts respecto al reloj del motor
 MAX_FUTURE_S = _number("RTLS_MAX_FUTURE_S", "2.0", minimum=0)

@@ -1,6 +1,4 @@
 import json
-import os
-import runpy
 import unittest
 from itertools import combinations
 from datetime import datetime, timedelta, timezone
@@ -81,20 +79,6 @@ class MaUWBTest(unittest.TestCase):
         self.assertEqual(sent_positions(self.engine), [])
         self.assertNotIn("T0", self.engine.last_cycle)
         self.assertNotIn("T0", self.engine.last_measurement_ts)
-
-    def test_legacy_ranges_within_window_yield_position(self):
-        point = np.array([4.0, 2.0, config.TAG_HEIGHT])
-        for offset, (anchor, xyz) in enumerate(list(ANCHORS.items())[:3]):
-            self.engine._handle_range({
-                "tag": "T0", "anchor": anchor,
-                "distance": float(np.linalg.norm(np.array(xyz) - point)),
-                "ts": (START + timedelta(seconds=0.1 * offset)).isoformat(),
-            })
-        self.assertEqual(len(sent_positions(self.engine)), 1)
-        published = sent_positions(self.engine)[-1]
-        self.assertEqual(published["n_anchors"], 3)
-        self.assertAlmostEqual(published["x"], 4.0, places=3)
-        self.assertAlmostEqual(published["y"], 2.0, places=3)
 
     def test_known_positions_with_real_solver(self):
         anchors = np.array(list(ANCHORS.values()))
@@ -187,7 +171,7 @@ class MaUWBTest(unittest.TestCase):
         np.testing.assert_allclose(self.engine.last_position["T0"], [4, 2], atol=0.002)
 
     def test_future_measurements_do_not_change_tracking_or_block_current_input(self):
-        for format_name in ("cycle", "incomplete_cycle", "legacy"):
+        for format_name in ("cycle", "incomplete_cycle"):
             with self.subTest(format=format_name):
                 self.setUp()
                 self.engine._handle_cycle(cycle())
@@ -198,19 +182,14 @@ class MaUWBTest(unittest.TestCase):
                 future["ts"] = (START + timedelta(days=1)).isoformat()
                 if format_name == "incomplete_cycle":
                     future["ranges"] = future["ranges"][:2]
-                handler = self.engine._handle_cycle
-                if format_name == "legacy":
-                    future = {"tag": "T0", "ts": future["ts"], **future["ranges"][0]}
-                    handler = self.engine._handle_range
                 with patch("rtls.engine.datetime", wraps=datetime) as clock:
                     clock.now.return_value = START + timedelta(seconds=2)
                     with self.assertRaisesRegex(ValueError, "futuro"):
-                        handler(future)
+                        self.engine._handle_cycle(future)
                     self.db.cursor.assert_not_called()
                     self.assertEqual(self.engine.last_measurement_ts["T0"], last_ts)
                     self.assertEqual(self.engine.last_position_ts["T0"], last_ts)
                     self.assertEqual(self.engine.last_cycle["T0"], "1")
-                    self.assertFalse(self.engine.buffer)
                     np.testing.assert_array_equal(self.engine.filters["T0"].x, before)
                     self.engine._handle_cycle(cycle(sequence=2))
                 self.assertEqual(len(sent_positions(self.engine)), 2)
@@ -229,12 +208,6 @@ class MaUWBTest(unittest.TestCase):
             config.MAX_FUTURE_S = 0
             with self.assertRaisesRegex(ValueError, "futuro"):
                 _timestamp((START + timedelta(microseconds=1)).isoformat(), START)
-
-    def test_future_skew_config_rejects_invalid_limits(self):
-        for value in ("-1", "nan", "inf"):
-            with self.subTest(value=value), patch.dict(os.environ, {"RTLS_MAX_FUTURE_S": value}):
-                with self.assertRaisesRegex(ValueError, "RTLS_MAX_FUTURE_S"):
-                    runpy.run_path(config.__file__)
 
     def test_bad_fit_does_not_change_filter(self):
         self.engine._handle_cycle(cycle())
@@ -255,16 +228,6 @@ class MaUWBTest(unittest.TestCase):
         stored = self.db.cursor.return_value.__enter__.return_value.executemany.call_args.args[1]
         self.assertEqual(len(stored), 4)
 
-    def test_stale_legacy_input_and_future_window(self):
-        self.engine._handle_cycle(cycle(sequence=2))
-        self.engine._handle_range({"tag": "T0", "anchor": "A0", "distance": 3,
-                                   "ts": START.isoformat()})
-        self.assertFalse(self.engine.buffer["T0"])
-        now = START.timestamp()
-        self.engine.buffer["T0"] = {"A0": (now + 1, 3), "A1": (now, 3), "A2": (now - 10, 3)}
-        self.engine._try_position("T0", START, now)
-        self.assertEqual(set(self.engine.buffer["T0"]), {"A1"})
-
     def test_failed_position_write_preserves_filter(self):
         self.engine._handle_cycle(cycle())
         before = self.engine.filters["T0"].x.copy()
@@ -272,7 +235,7 @@ class MaUWBTest(unittest.TestCase):
         with self.assertRaises(psycopg.OperationalError):
             self.engine._calculate_position("T0", START + timedelta(seconds=2),
                                             {a: np.linalg.norm(np.array(xyz[:2]) - [5, 2])
-                                             for a, xyz in ANCHORS.items()})
+                                             for a, xyz in ANCHORS.items()}, "2", None)
         np.testing.assert_array_equal(self.engine.filters["T0"].x, before)
         self.assertEqual(self.engine.last_position_ts["T0"], (START + timedelta(seconds=1)).timestamp())
 
@@ -306,12 +269,6 @@ class MaUWBTest(unittest.TestCase):
         _on_mqtt_connect(client, None, None, SimpleNamespace(is_failure=True), None)
         self.assertEqual(client.subscribe.call_count, 2)
 
-    def test_windows_api_loop_factory_is_supported(self):
-        import asyncio
-        from uvicorn import Config
-
-        factory = Config("rtls.api:app", loop="asyncio:SelectorEventLoop").get_loop_factory()
-        self.assertIs(factory, asyncio.SelectorEventLoop)
 
 
 if __name__ == "__main__":

@@ -260,7 +260,7 @@ async def _rounds(cur, row: tuple, calibrations: dict[int, Calibration]) -> list
         "SELECT c.ts, c.calibration_id, array_agg(r.anchor_id ORDER BY r.id), array_agg(r.distance ORDER BY r.id),"
         " c.raw_x, c.raw_y, c.rms"
         " FROM cycles c JOIN ranges r ON r.tag_id = c.tag_id AND r.ts = c.ts"
-        " WHERE c.tag_id = %s AND c.ts BETWEEN %s AND %s AND c.cycle IS NOT NULL"
+        " WHERE c.tag_id = %s AND c.ts BETWEEN %s AND %s"
         " GROUP BY c.tag_id, c.ts ORDER BY c.ts LIMIT %s",
         (row[2], row[3], row[4], MAX_REPLAY_ROUNDS + 1))
     rows = await cur.fetchall()

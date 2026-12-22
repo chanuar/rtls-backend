@@ -30,7 +30,7 @@ CROSS JOIN LATERAL (
     SELECT sqrt(greatest(r.distance ^ 2 - a.dz ^ 2, 0)) - sqrt((c.raw_x - a.ax) ^ 2 + (c.raw_y - a.ay) ^ 2) AS residual,
            c.outcome = 'accepted' AND r.distance >= abs(a.dz) AS usable
 ) e
-WHERE c.tag_id = %s AND c.ts BETWEEN %s AND %s AND c.cycle IS NOT NULL
+WHERE c.tag_id = %s AND c.ts BETWEEN %s AND %s
 GROUP BY r.anchor_id ORDER BY r.anchor_id
 """
 
@@ -77,14 +77,9 @@ async def get_period(tag_id: str, start: datetime = Query(...), end: datetime = 
         outcomes = dict(await cur.fetchall())
         await cur.execute(ANCHORS_SQL, (tag_id, start, end))
         anchors = await cur.fetchall()
-        await cur.execute(
-            "SELECT count(*) FROM cycles WHERE tag_id = %s AND ts BETWEEN %s AND %s AND cycle IS NOT NULL",
-            (tag_id, start, end))
-        rounds = (await cur.fetchone())[0]
     return {
         "processed": sum(outcomes.values()),
         "outcomes": outcomes,
-        "rounds_with_ranges": rounds,
         "anchors": [{"id": r[0], "rounds": r[1], "mean_rssi": _rounded(r[2], 1), "last_seen": r[3],
                      "median_residual": _rounded(r[4], 3), "p95_residual": _rounded(r[5], 3)} for r in anchors],
     }

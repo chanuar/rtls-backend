@@ -6,7 +6,7 @@ from unittest.mock import patch
 from rtls import config
 from rtls.calibration import Calibration
 from tests.support import sent_diagnostics, sent_positions
-from tests.test_engine_ingest import ANCHORS, EngineCase, cycle, legacy
+from tests.test_engine_ingest import ANCHORS, EngineCase, cycle
 
 
 class DiagnosticTest(EngineCase):
@@ -83,11 +83,6 @@ class DiagnosticTest(EngineCase):
         self.receive({"tag": "T0", "ranges": []}, 2)
         self.engine.mqtt.publish.assert_not_called()
         self.assertTrue(self.engine.health()["standby"])
-
-    def test_legacy_ranges_store_their_position_without_a_cycle_number(self):
-        for offset, anchor in enumerate(("A0", "A1", "A2")):
-            self.receive(legacy(anchor, 1 + offset / 10), 2)
-        self.assertEqual([row[2] for row in self.stored_cycles()], [None])
 
     def test_untrusted_source_is_not_forwarded(self):
         for second, source in enumerate((7, "a\nb", None), 1):

@@ -95,7 +95,7 @@ The default solver needs at least three anchors that are not close to a straight
 | `RTLS_MIN_ANCHORS` | `3` | Set to 4 to require all four anchors |
 | `RTLS_TAG_HEIGHT` | `1.0` m | Tag height for the first calibration. After that, change it under **Instalación**, **Calibración** |
 | `RTLS_RANGE_HEIGHT_TOLERANCE` | `0.1` m | Noise allowance near the vertical separation |
-| `RTLS_RANGE_WINDOW_S` | `2.0` s | Group single-range messages into one position. A cycle number repeated within this time counts as a retransmission |
+| `RTLS_RANGE_WINDOW_S` | `2.0` s | A cycle number repeated within this time counts as a retransmission |
 | `RTLS_MAX_FUTURE_S` | `2.0` s | Reject a measurement dated further ahead of the engine clock. Smaller leads are stored at receipt time and `raw` keeps the original date |
 | `RTLS_MAX_RMS` | `1.0` m | Reject a fit above this residual |
 | `RTLS_MIN_ANCHOR_SPREAD` | `0.08` | Reject anchors too close to a straight line: spread across the line divided by spread along it |

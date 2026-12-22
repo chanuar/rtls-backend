@@ -56,7 +56,7 @@ CREATE TABLE IF NOT EXISTS calibrations (
 CREATE TABLE IF NOT EXISTS cycles (
     tag_id         TEXT NOT NULL,
     ts             TIMESTAMPTZ NOT NULL,
-    cycle          TEXT,                   -- NULL en el formato de un rango por mensaje
+    cycle          TEXT NOT NULL,
     source         TEXT,                   -- emisor declarado en el mensaje: gateway, simulator...
     calibration_id INTEGER REFERENCES calibrations(id),
     outcome        TEXT NOT NULL,          -- accepted o el motivo del rechazo
