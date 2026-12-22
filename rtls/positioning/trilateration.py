@@ -12,6 +12,10 @@ import numpy as np
 from scipy.optimize import leastsq
 
 
+class GeometryError(ValueError):
+    """Los anchors de la ronda no determinan una posicion unica."""
+
+
 def project_to_2d(distance_3d: float, anchor_z: float, tag_z: float, tolerance: float = 0.1) -> float:
     dz = anchor_z - tag_z
     if not np.isfinite([distance_3d, anchor_z, tag_z, tolerance]).all() or distance_3d <= 0 or tolerance < 0:
@@ -50,14 +54,14 @@ def trilaterate(
         raise ValueError("Geometria de anchors invalida")
     along, across = np.linalg.svd(anchors_xy - anchors_xy.mean(axis=0), compute_uv=False)
     if across <= min_spread * along:
-        raise ValueError(f"Geometria de anchors casi colineal (dispersion {across:.2f}/{along:.2f})")
+        raise GeometryError(f"Geometria de anchors casi colineal (dispersion {across:.2f}/{along:.2f})")
 
     def residuals(p: np.ndarray) -> np.ndarray:
-        return np.linalg.norm(anchors_xy - p, axis=1) - distances
+        return np.hypot(anchors_xy[:, 0] - p[0], anchors_xy[:, 1] - p[1]) - distances
 
     def jacobian(p: np.ndarray) -> np.ndarray:
         offsets = p - anchors_xy
-        return offsets / np.maximum(np.linalg.norm(offsets, axis=1), 1e-12)[:, None]
+        return offsets / np.maximum(np.hypot(offsets[:, 0], offsets[:, 1]), 1e-12)[:, None]
 
     best_position: np.ndarray | None = None
     best_rms = float("inf")
@@ -103,6 +107,7 @@ def _start_points(anchors_xy: np.ndarray, initial_guess: np.ndarray | None) -> l
     for candidate in candidates:
         if candidate.shape != (2,) or not np.isfinite(candidate).all():
             continue
-        if not any(np.allclose(candidate, kept, atol=1e-9, rtol=0) for kept in unique):
+        x, y = candidate.tolist()
+        if not any(abs(x - kept[0]) <= 1e-9 and abs(y - kept[1]) <= 1e-9 for kept in unique):
             unique.append(candidate)
     return unique
