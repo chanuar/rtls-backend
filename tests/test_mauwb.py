@@ -12,10 +12,12 @@ import psycopg
 
 from rtls import config
 from rtls.api import _on_mqtt_connect
+from rtls.calibration import Calibration
 from rtls.engine import Engine, _timestamp
 from rtls.positioning.trilateration import project_to_2d, trilaterate
 from tools.mauwb_gateway import parse_at_range
 from tools.simulator import WalkingTag
+from tests.support import anchor_rows, sent_positions
 
 
 ANCHORS = {"A0": (6.2, 2.2, 0.8), "A1": (7.37, 4.4, 0.8),
@@ -34,8 +36,7 @@ def cycle(position=(4.0, 2.0), sequence=1):
 class MaUWBTest(unittest.TestCase):
     def setUp(self):
         self.db = MagicMock(closed=False)
-        self.db.cursor.return_value.__enter__.return_value.fetchall.return_value = [
-            (anchor, *xyz) for anchor, xyz in ANCHORS.items()]
+        self.db.cursor.return_value.__enter__.return_value.fetchall.return_value = anchor_rows(ANCHORS)
         with patch("rtls.engine.psycopg.connect", return_value=self.db), patch("rtls.engine.mqtt.Client"):
             self.engine = Engine()
 
@@ -77,7 +78,7 @@ class MaUWBTest(unittest.TestCase):
             with self.subTest(payload=payload), self.assertRaises(ValueError):
                 self.engine._handle_cycle(payload)
         self.db.cursor.return_value.__enter__.return_value.executemany.assert_not_called()
-        self.engine.mqtt.publish.assert_not_called()
+        self.assertEqual(sent_positions(self.engine), [])
         self.assertNotIn("T0", self.engine.last_cycle)
         self.assertNotIn("T0", self.engine.last_measurement_ts)
 
@@ -89,8 +90,8 @@ class MaUWBTest(unittest.TestCase):
                 "distance": float(np.linalg.norm(np.array(xyz) - point)),
                 "ts": (START + timedelta(seconds=0.1 * offset)).isoformat(),
             })
-        self.engine.mqtt.publish.assert_called_once()
-        published = json.loads(self.engine.mqtt.publish.call_args.args[1])
+        self.assertEqual(len(sent_positions(self.engine)), 1)
+        published = sent_positions(self.engine)[-1]
         self.assertEqual(published["n_anchors"], 3)
         self.assertAlmostEqual(published["x"], 4.0, places=3)
         self.assertAlmostEqual(published["y"], 2.0, places=3)
@@ -129,12 +130,12 @@ class MaUWBTest(unittest.TestCase):
         self.engine._handle_cycle(cycle())
         self.engine._handle_cycle(cycle())
         self.engine._handle_cycle(cycle(sequence=0))
-        self.engine.mqtt.publish.assert_called_once()
+        self.assertEqual(len(sent_positions(self.engine)), 1)
         np.testing.assert_allclose(self.engine.last_position["T0"], [4, 2], atol=1e-5)
         payload = cycle(sequence=2)
         payload["ranges"] = payload["ranges"][:2]
         self.engine._handle_cycle(payload)
-        self.engine.mqtt.publish.assert_called_once()
+        self.assertEqual(len(sent_positions(self.engine)), 1)
 
     def test_solver_escapes_wrong_basin_from_bad_seed(self):
         anchors = np.array(list(ANCHORS.values()))
@@ -157,8 +158,8 @@ class MaUWBTest(unittest.TestCase):
             dz = ANCHORS[item["anchor"]][2] - config.TAG_HEIGHT
             item["distance"] = float(np.hypot(distance, dz))
         self.engine._handle_cycle(payload)
-        self.assertEqual(self.engine.mqtt.publish.call_count, 2)
-        published = json.loads(self.engine.mqtt.publish.call_args.args[1])
+        self.assertEqual(len(sent_positions(self.engine)), 2)
+        published = sent_positions(self.engine)[-1]
         self.assertAlmostEqual(published["quality"], 0.885, places=3)
         self.assertEqual(published["n_anchors"], 4)
         stored = self.db.cursor.return_value.__enter__.return_value.executemany.call_args.args[1]
@@ -166,13 +167,13 @@ class MaUWBTest(unittest.TestCase):
 
     @patch.object(config, "MAX_RMS", 1.0)
     def test_one_metre_rms_limit_is_inclusive(self):
-        with patch("rtls.engine.trilaterate", return_value=(np.array([4., 2.]), 1.0)):
+        with patch("rtls.positioning.estimate.trilaterate", return_value=(np.array([4., 2.]), 1.0)):
             self.engine._handle_cycle(cycle())
-        self.engine.mqtt.publish.assert_called_once()
+        self.assertEqual(len(sent_positions(self.engine)), 1)
         before = self.engine.filters["T0"].x.copy()
-        with patch("rtls.engine.trilaterate", return_value=(np.array([5., 3.]), 1.000001)):
+        with patch("rtls.positioning.estimate.trilaterate", return_value=(np.array([5., 3.]), 1.000001)):
             self.engine._handle_cycle(cycle(sequence=2))
-        self.engine.mqtt.publish.assert_called_once()
+        self.assertEqual(len(sent_positions(self.engine)), 1)
         np.testing.assert_array_equal(self.engine.filters["T0"].x, before)
         stored = self.db.cursor.return_value.__enter__.return_value.executemany.call_args.args[1]
         self.assertEqual(len(stored), 4)
@@ -212,7 +213,7 @@ class MaUWBTest(unittest.TestCase):
                     self.assertFalse(self.engine.buffer)
                     np.testing.assert_array_equal(self.engine.filters["T0"].x, before)
                     self.engine._handle_cycle(cycle(sequence=2))
-                self.assertEqual(self.engine.mqtt.publish.call_count, 2)
+                self.assertEqual(len(sent_positions(self.engine)), 2)
                 self.assertEqual(self.engine.last_measurement_ts["T0"], (START + timedelta(seconds=2)).timestamp())
 
     def test_timestamp_skew_tolerance_is_bounded(self):
@@ -242,13 +243,13 @@ class MaUWBTest(unittest.TestCase):
         payload["ranges"][0]["distance"] += 20
         self.engine._handle_cycle(payload)
         np.testing.assert_array_equal(self.engine.filters["T0"].x, before)
-        self.engine.mqtt.publish.assert_called_once()
+        self.assertEqual(len(sent_positions(self.engine)), 1)
 
     def test_impossible_range_excluded_but_stored(self):
         payload = cycle()
         payload["ranges"][0]["distance"] = 0.01
         self.engine._handle_cycle(payload)
-        published = json.loads(self.engine.mqtt.publish.call_args.args[1])
+        published = sent_positions(self.engine)[-1]
         self.assertEqual(published["n_anchors"], 3)
         self.assertAlmostEqual(published["x"], 4)
         stored = self.db.cursor.return_value.__enter__.return_value.executemany.call_args.args[1]
@@ -277,20 +278,21 @@ class MaUWBTest(unittest.TestCase):
 
     def test_database_recovers_on_next_message(self):
         message = SimpleNamespace(payload=json.dumps(cycle()).encode(), topic=config.TOPIC_RANGES)
-        with patch.object(self.engine, "_load_anchors", side_effect=psycopg.OperationalError("offline")):
+        with patch.object(self.engine, "_load_calibration", side_effect=psycopg.OperationalError("offline")):
             self.engine._on_message(None, None, message)
         self.db.close.assert_called_once()
         self.db.closed = True
         with patch("rtls.engine.psycopg.connect", return_value=self.db) as connect:
             self.engine._on_message(None, None, message)
         connect.assert_called_once()
-        self.engine.mqtt.publish.assert_called_once()
+        self.assertEqual(len(sent_positions(self.engine)), 1)
 
     def test_calibration_refresh_resets_tracking(self):
         self.engine._handle_cycle(cycle())
         changed = {a: (x + 1, y, z) for a, (x, y, z) in ANCHORS.items()}
         message = SimpleNamespace(payload=json.dumps(cycle(sequence=2)).encode(), topic=config.TOPIC_RANGES)
-        with patch.object(self.engine, "_load_anchors", return_value=changed):
+        with patch.object(self.engine, "_load_calibration",
+                          return_value=Calibration(2, config.TAG_HEIGHT, changed)):
             self.engine._on_message(None, None, message)
         np.testing.assert_allclose(self.engine.last_position["T0"], [5, 2], atol=1e-5)
 

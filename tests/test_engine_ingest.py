@@ -11,6 +11,7 @@ import psycopg
 
 from rtls import config
 from rtls.engine import Engine
+from tests.support import anchor_rows, sent_positions
 
 ANCHORS = {"A0": (6.2, 2.2, 0.8), "A1": (7.37, 4.4, 0.8),
            "A2": (0.0, 4.4, 0.8), "A3": (0.0, 0.67, 0.8)}
@@ -36,8 +37,7 @@ def legacy(anchor, seconds, tag="T0"):
 
 def database():
     db = MagicMock(closed=False)
-    db.cursor.return_value.__enter__.return_value.fetchall.return_value = [
-        (anchor, *xyz) for anchor, xyz in ANCHORS.items()]
+    db.cursor.return_value.__enter__.return_value.fetchall.return_value = anchor_rows(ANCHORS)
     return db
 
 
@@ -66,8 +66,8 @@ class EngineCase(unittest.TestCase):
 
     @property
     def published(self):
-        return [(datetime.fromisoformat(json.loads(call.args[1])["ts"]) - START).total_seconds()
-                for call in self.engine.mqtt.publish.call_args_list]
+        return [(datetime.fromisoformat(position["ts"]) - START).total_seconds()
+                for position in sent_positions(self.engine)]
 
 
 class TagTopicTest(EngineCase):
@@ -84,9 +84,9 @@ class TagTopicTest(EngineCase):
 
     def test_tag_with_spaces_and_accents_is_accepted(self):
         self.receive(cycle(1, 1, "Carro almacén 1"), 1)
-        self.engine.mqtt.publish.assert_called_once()
-        self.assertEqual(self.engine.mqtt.publish.call_args.args[0],
-                         f"{config.TOPIC_POSITIONS}/Carro almacén 1")
+        self.assertEqual(len(sent_positions(self.engine)), 1)
+        self.assertEqual([call.args[0] for call in self.engine.mqtt.publish.call_args_list],
+                         [f"{config.TOPIC_POSITIONS}/Carro almacén 1", f"{config.TOPIC_DIAGNOSTICS}/Carro almacén 1"])
 
 
 class OrderTest(EngineCase):

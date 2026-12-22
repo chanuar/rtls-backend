@@ -10,6 +10,7 @@ import psycopg
 
 from rtls import config
 from rtls.engine import Engine
+from tests.support import sent_positions
 from tests.test_mauwb import cycle
 
 DATABASE_URL = os.getenv("RTLS_TEST_DATABASE_URL")
@@ -26,6 +27,7 @@ class PostgresStorageTest(unittest.TestCase):
         self.addCleanup(self.admin.execute, f"DROP SCHEMA {self.schema} CASCADE")
         self.admin.execute(f"SET search_path TO {self.schema}")
         self.apply("schema.sql")
+        self.apply("seed.sql")
         self.url = psycopg.conninfo.make_conninfo(DATABASE_URL, options=f"-csearch_path={self.schema}")
 
     def apply(self, name):
@@ -83,8 +85,8 @@ class PostgresStorageTest(unittest.TestCase):
                 second._handle_cycle(cycle(sequence=5))
                 second._handle_cycle(cycle(sequence=6))
                 self.stop(second)
-                self.assertEqual(first.mqtt.publish.call_count, 5)
-                self.assertEqual(second.mqtt.publish.call_count, 1)
+                self.assertEqual(len(sent_positions(first)), 5)
+                self.assertEqual(len(sent_positions(second)), 1)
                 self.assertEqual(self.rows("SELECT count(*), count(DISTINCT ts) FROM positions"), [(6, 6)])
                 self.assertEqual(self.rows("SELECT count(*), count(DISTINCT ts), count(raw) FROM ranges"),
                                  [(24, 6, 6)])
@@ -98,14 +100,14 @@ class PostgresStorageTest(unittest.TestCase):
         first.db = psycopg.connect(self.url, autocommit=True)
         first._handle_cycle(cycle(sequence=3))
         second._handle_cycle(cycle(sequence=3))
-        self.assertEqual(first.mqtt.publish.call_count, 2)
-        second.mqtt.publish.assert_not_called()
+        self.assertEqual(len(sent_positions(first)), 2)
+        self.assertEqual(sent_positions(second), [])
 
     def test_existing_position_is_neither_published_nor_filtered(self):
         engine = self.engine()
         self.insert_position(1, 3.5)
         engine._handle_cycle(cycle(sequence=1))
-        engine.mqtt.publish.assert_not_called()
+        self.assertEqual(sent_positions(engine), [])
         self.assertNotIn("T0", engine.last_position)
         self.assertEqual(self.rows("SELECT x FROM positions"), [(3.5,)])
         self.assertEqual(self.rows("SELECT count(*) FROM ranges"), [(4,)])

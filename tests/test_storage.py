@@ -6,6 +6,7 @@ import numpy as np
 
 from rtls import config
 from rtls.engine import Engine
+from tests.support import anchor_rows, sent_positions
 from tests.test_mauwb import ANCHORS, cycle
 
 
@@ -13,7 +14,7 @@ class StorageTest(unittest.TestCase):
     def setUp(self):
         self.db = MagicMock(closed=False)
         self.cursor = self.db.cursor.return_value.__enter__.return_value
-        self.cursor.fetchall.return_value = [(anchor, *xyz) for anchor, xyz in ANCHORS.items()]
+        self.cursor.fetchall.return_value = anchor_rows(ANCHORS)
         self.cursor.fetchone.return_value = (True,)
         with patch("rtls.engine.psycopg.connect", return_value=self.db), patch("rtls.engine.mqtt.Client"):
             self.engine = Engine()
@@ -34,7 +35,7 @@ class StorageTest(unittest.TestCase):
             for sequence in range(2, 12):
                 self.engine._handle_cycle(cycle((5.0, 3.0), sequence))
         self.assertEqual(len(logs.output), 1)
-        self.engine.mqtt.publish.assert_called_once()
+        self.assertEqual(len(sent_positions(self.engine)), 1)
         np.testing.assert_array_equal(self.engine.filters["T0"].x, before)
         np.testing.assert_allclose(self.engine.last_position["T0"], [4, 2], atol=1e-5)
 
@@ -45,12 +46,12 @@ class StorageTest(unittest.TestCase):
                 self.engine._handle_cycle(cycle(sequence=sequence))
         self.assertEqual(len(logs.output), 1)
         self.cursor.executemany.assert_not_called()
-        self.engine.mqtt.publish.assert_not_called()
+        self.assertEqual(sent_positions(self.engine), [])
         self.assertNotIn("T0", self.engine.last_measurement_ts)
         self.cursor.fetchone.return_value = (True,)
         self.engine._handle_cycle(cycle(sequence=11))
         self.cursor.executemany.assert_called_once()
-        self.engine.mqtt.publish.assert_called_once()
+        self.assertEqual(len(sent_positions(self.engine)), 1)
 
     def test_non_finite_estimate_is_not_stored_published_or_kept(self):
         with patch.object(config, "KF_PROCESS_NOISE", float("nan")):
@@ -62,7 +63,7 @@ class StorageTest(unittest.TestCase):
         self.assertFalse([call for call in self.cursor.execute.call_args_list
                           if "INSERT INTO positions" in call.args[0]])
         self.assertEqual(self.cursor.executemany.call_count, 2)
-        self.engine.mqtt.publish.assert_called_once()
+        self.assertEqual(len(sent_positions(self.engine)), 1)
         np.testing.assert_array_equal(self.engine.filters["T0"].x, before)
         np.testing.assert_allclose(self.engine.last_position["T0"], [4, 2], atol=1e-5)
 

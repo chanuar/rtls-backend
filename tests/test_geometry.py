@@ -7,6 +7,7 @@ import numpy as np
 from rtls import config
 from rtls.engine import Engine
 from rtls.positioning.trilateration import trilaterate
+from tests.support import anchor_rows, sent_positions
 
 LAYOUTS = {
     "schema": [(6.2, 2.2), (7.37, 4.4), (0.0, 4.4), (0.0, 0.67)],
@@ -50,8 +51,7 @@ class AnchorGeometryTest(unittest.TestCase):
     def test_round_with_nearly_collinear_anchors_keeps_tracking_state(self):
         layout = {"A0": (0.0, 0.0, 1.0), "A1": (3.0, 0.1, 1.0), "A2": (6.0, 0.0, 1.0), "A3": (3.0, 4.0, 1.0)}
         db = MagicMock(closed=False)
-        db.cursor.return_value.__enter__.return_value.fetchall.return_value = [
-            (anchor, *xyz) for anchor, xyz in layout.items()]
+        db.cursor.return_value.__enter__.return_value.fetchall.return_value = anchor_rows(layout)
         with patch("rtls.engine.psycopg.connect", return_value=db), patch("rtls.engine.mqtt.Client"):
             engine = Engine()
 
@@ -67,7 +67,7 @@ class AnchorGeometryTest(unittest.TestCase):
         with self.assertLogs("rtls.engine", "WARNING") as logs:
             send(2, ("A0", "A1", "A2"))
         self.assertIn("colineal", logs.output[0])
-        engine.mqtt.publish.assert_called_once()
+        self.assertEqual(len(sent_positions(engine)), 1)
         np.testing.assert_array_equal(engine.filters["T0"].x, before)
         stored = db.cursor.return_value.__enter__.return_value.executemany.call_args.args[1]
         self.assertEqual(len(stored), 3)

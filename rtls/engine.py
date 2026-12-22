@@ -11,18 +11,22 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
 import time
-from collections import defaultdict
-from copy import deepcopy
+from collections import Counter, defaultdict
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
+from pathlib import Path
 
 import numpy as np
 import paho.mqtt.client as mqtt
 import psycopg
 
-from . import config
+from . import calibration, config
+from .calibration import Calibration
+from .heartbeat import Heartbeat
+from .positioning.estimate import Estimate, Settings, estimate, horizontal_distances
 from .positioning.kalman import KalmanFilter2D
-from .positioning.trilateration import project_to_2d, trilaterate
 
 log = logging.getLogger("rtls.engine")
 
@@ -32,6 +36,16 @@ MQTT_MAX_RETRY_S = 10
 DISCARD_LOG_INTERVAL_S = 10
 ENGINE_LOCK_ID = 0x52544C53
 REPEATED_WARNING_S = 60.0
+SCHEMA_LOCK_ID = 0x52544C54
+SCHEMA_LOCK_TIMEOUT = "5s"
+SCHEMA = Path(__file__).parents[1] / "sql" / "schema.sql"
+
+MAX_SOURCE_LENGTH = 40
+
+FUTURE = "future"
+STALE = "stale"
+REPEATED = "repeated"
+INVALID_INPUT = "invalid_input"
 
 
 class FutureTimestampError(ValueError):
@@ -77,13 +91,24 @@ def _cycle(value: object) -> str:
     return _id(str(value), "cycle")
 
 
+def _source(payload: object) -> str | None:
+    source = payload.get("source") if isinstance(payload, dict) else None
+    return source[:MAX_SOURCE_LENGTH] if isinstance(source, str) and source.isprintable() else None
+
+
+def _finite(value: float) -> float | None:
+    return float(value) if math.isfinite(value) else None
+
+
+def _iso(value: datetime | None) -> str | None:
+    return None if value is None else value.isoformat()
+
+
 class Engine:
     def __init__(self) -> None:
         self._open_db()
         self.buffer: dict[str, dict[str, tuple[float, float]]] = defaultdict(dict)
-        self.filters: dict[str, KalmanFilter2D] = defaultdict(
-            lambda: KalmanFilter2D(config.KF_PROCESS_NOISE, config.KF_MEASUREMENT_NOISE)
-        )
+        self.filters: dict[str, KalmanFilter2D] = defaultdict(lambda: Settings.from_config().new_filter())
         self.last_position_ts: dict[str, float] = {}
         self.last_position: dict[str, np.ndarray] = {}
         self.last_cycle: dict[str, str] = {}
@@ -92,6 +117,14 @@ class Engine:
         self.discards: dict[tuple[str, str], tuple[float, int]] = {}
         self.locked_db: psycopg.Connection | None = None
         self.next_warning: dict[str, float] = {}
+        self.standby: bool | None = None
+        self.started_at = datetime.now(timezone.utc)
+        self.last_round_at: datetime | None = None
+        self.last_position_at: datetime | None = None
+        self.last_discard_at: datetime | None = None
+        self.last_discard: str | None = None
+        self.outcomes: Counter[str] = Counter()
+        self.busy_since: float | None = None
 
         self.mqtt = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
         self.mqtt.on_connect = self._on_connect
@@ -109,7 +142,9 @@ class Engine:
             try:
                 self.db = self._connect_db()
                 try:
-                    self.anchors = self._load_anchors()
+                    self._prepare_schema()
+                    self.calibration = self._load_calibration()
+                    self._warn_ignored_tag_height()
                 except Exception:
                     self.db.close()
                     raise
@@ -118,13 +153,51 @@ class Engine:
                 log.warning("PostgreSQL no disponible, reintento en %d s: %s", DB_RETRY_S, error)
                 time.sleep(DB_RETRY_S)
 
-    def _load_anchors(self) -> dict[str, tuple[float, float, float]]:
+    @property
+    def anchors(self) -> calibration.Anchors:
+        return self.calibration.anchors
+
+    def _prepare_schema(self) -> None:
+        with self.db.transaction(), self.db.cursor() as cur:
+            cur.execute(f"SET LOCAL lock_timeout = '{SCHEMA_LOCK_TIMEOUT}'")
+            cur.execute("SELECT pg_advisory_xact_lock(%s)", (SCHEMA_LOCK_ID,))
+            cur.execute(SCHEMA.read_text(encoding="utf-8"))
+
+    def _load_calibration(self) -> Calibration:
         with self.db.cursor() as cur:
-            cur.execute("SELECT id, x, y, z FROM anchors")
-            anchors = {row[0]: (row[1], row[2], row[3]) for row in cur.fetchall()}
-        if not anchors:
-            raise RuntimeError("No hay anchors en la BD. Carga sql/schema.sql.")
-        return anchors
+            cur.execute(calibration.CURRENT_SQL)
+            current, note = calibration.from_rows(cur.fetchall(), config.TAG_HEIGHT)
+        if not current.anchors:
+            raise RuntimeError("No hay anchors en la BD. Carga sql/seed.sql.")
+        return current if current.registered else self._register_calibration(note)
+
+    def _warn_ignored_tag_height(self) -> None:
+        if "RTLS_TAG_HEIGHT" in os.environ and self.calibration.tag_height != config.TAG_HEIGHT:
+            log.warning("RTLS_TAG_HEIGHT=%g no se usa: la calibracion %d guarda %g m. Cambia la altura en Instalacion",
+                        config.TAG_HEIGHT, self.calibration.version, self.calibration.tag_height)
+
+    def _register_calibration(self, note: str) -> Calibration:
+        with self.db.transaction(), self.db.cursor() as cur:
+            cur.execute(calibration.LOCK_SQL)
+            cur.execute(calibration.CURRENT_SQL)
+            current, _ = calibration.from_rows(cur.fetchall(), config.TAG_HEIGHT)
+            if current.registered:
+                return current
+            cur.execute(calibration.REGISTER_SQL, (current.tag_height, note))
+            version = cur.fetchone()[0]
+        log.info("Calibracion %d registrada: %s", version, note)
+        return replace(current, version=version)
+
+    def _apply_calibration(self, current: Calibration) -> None:
+        if current == self.calibration:
+            return
+        moved = (current.anchors, current.tag_height) != (self.calibration.anchors, self.calibration.tag_height)
+        self.calibration = current
+        if moved:
+            self.buffer.clear()
+            self.filters.clear()
+            self.last_position.clear()
+            log.info("Calibracion %d aplicada; filtros reiniciados", current.version)
 
     def _on_connect(self, client, userdata, flags, reason_code, properties) -> None:
         if reason_code.is_failure:
@@ -141,19 +214,15 @@ class Engine:
             log.warning("Conexion MQTT perdida (%s); se reintentara", reason_code)
 
     def _on_message(self, client, userdata, msg) -> None:
+        payload = None
+        self.busy_since = time.monotonic()
         try:
             payload = json.loads(msg.payload)
             if not isinstance(payload, dict):
                 raise ValueError("El mensaje debe ser un objeto")
             if self.db.closed:
                 self.db = self._connect_db()
-            anchors = self._load_anchors()
-            if anchors != self.anchors:
-                self.anchors = anchors
-                self.buffer.clear()
-                self.filters.clear()
-                self.last_position.clear()
-                log.info("Coordenadas actualizadas; filtros reiniciados")
+            self._apply_calibration(self._load_calibration())
             if "ranges" in payload:
                 self._handle_cycle(payload)
             else:
@@ -162,11 +231,40 @@ class Engine:
             self.db.close()
             log.exception("Conexion PostgreSQL perdida; se reintentara con el siguiente mensaje")
         except FutureTimestampError as error:
-            self._log_discard(_tag(payload["tag"]), str(error), payload["ts"])
-        except (ValueError, TypeError, KeyError):
+            self._discard(payload, FUTURE, str(error), payload["ts"])
+        except (ValueError, TypeError, KeyError) as error:
             log.exception("Mensaje invalido en %s: %r", msg.topic, msg.payload[:200])
+            self._report_discard(payload, INVALID_INPUT, str(error))
         except Exception:
             log.exception("Error procesando mensaje en %s", msg.topic)
+        finally:
+            self.busy_since = None
+
+    def _discard(self, payload: dict, outcome: str, reason: str, sent_at: object) -> None:
+        self._log_discard(_tag(payload["tag"]), reason, sent_at)
+        self._report_discard(payload, outcome, reason)
+
+    def _report_discard(self, payload: object, outcome: str, reason: str) -> None:
+        """Avisa de un mensaje que no llega a ser ronda. No se guarda: su contenido no es de fiar."""
+        if self.standby:
+            return
+        self.outcomes[outcome] += 1
+        self.last_discard_at, self.last_discard = datetime.now(timezone.utc), outcome
+        try:
+            tag = _tag(payload.get("tag") if isinstance(payload, dict) else None)
+        except ValueError:
+            return
+        self._publish_diagnostic(tag, {"cycle": None, "ts": None, "source": _source(payload), "ranges": [],
+                                       "outcome": outcome, "message": reason, "raw": None, "position": None})
+
+    def _publish_diagnostic(self, tag: str, diagnostic: dict) -> None:
+        self.mqtt.publish(f"{config.TOPIC_DIAGNOSTICS}/{tag}", json.dumps({
+            "tag": tag,
+            "received_at": datetime.now(timezone.utc).isoformat(),
+            "calibration": self.calibration.version,
+            "min_anchors": config.MIN_ANCHORS,
+            **diagnostic,
+        }))
 
     def _log_discard(self, tag: str, reason: str, sent_at: object) -> None:
         now = time.monotonic()
@@ -198,10 +296,10 @@ class Engine:
         self._recover_from_clock_step(tag, now)
         elapsed = sent_at.timestamp() - self.last_measurement_ts.get(tag, float("-inf"))
         if elapsed <= 0:
-            self._log_discard(tag, "ts no posterior a la anterior", sent_at)
+            self._discard(payload, STALE, "ts no posterior a la anterior", sent_at)
             return
         if self.last_cycle.get(tag) == cycle and elapsed <= config.RANGE_WINDOW_S:
-            self._log_discard(tag, "ciclo repetido", sent_at)
+            self._discard(payload, REPEATED, "ciclo repetido", sent_at)
             return
 
         raw_ranges = payload.get("ranges")
@@ -222,24 +320,47 @@ class Engine:
             seen.add(anchor)
             distance = _number(item.get("distance"), "distance", positive=True)
             rssi = None if item.get("rssi") is None else _number(item["rssi"], "rssi")
-            az = self.anchors[anchor][2]
+            distances[anchor] = distance
             rows.append((tag, anchor, ts, distance, rssi, None if rows else json.dumps(payload)))
-            try:
-                distances[anchor] = project_to_2d(distance, az, config.TAG_HEIGHT, config.RANGE_HEIGHT_TOLERANCE)
-            except ValueError:
-                log.warning("Rango imposible descartado para posicion: %s/%s", tag, anchor)
 
         if not self._store_ranges(tag, rows):
             return
-        if len(distances) < config.MIN_ANCHORS:
-            log.warning(
-                "Ciclo %s/%s guardado sin posicion: %d anchors",
-                tag, cycle, len(distances),
-            )
-        else:
-            self._calculate_position(tag, ts, distances)
+        horizontal = self._horizontal(tag, distances)
+        source = _source(payload)
+        result = self._calculate_position(tag, ts, horizontal, cycle, source)
+        self._publish_diagnostic(tag, {
+            "cycle": cycle,
+            "ts": ts.isoformat(),
+            "source": source,
+            "ranges": self._range_details(rows, horizontal, result),
+            "outcome": result.outcome,
+            "message": result.message,
+            "raw": None if result.raw is None else {
+                "x": round(float(result.raw[0]), 3), "y": round(float(result.raw[1]), 3), "rms": round(result.rms, 3)},
+            "position": None if not result.accepted else {
+                "x": round(float(result.filtered[0]), 3), "y": round(float(result.filtered[1]), 3)},
+        })
         self.last_cycle[tag] = cycle
         self.last_measurement_ts[tag] = sent_at.timestamp()
+
+    def _horizontal(self, tag: str, distances: dict[str, float]) -> dict[str, float]:
+        horizontal = horizontal_distances(
+            distances, self.anchors, self.calibration.tag_height, config.RANGE_HEIGHT_TOLERANCE)
+        for anchor in distances.keys() - horizontal.keys():
+            log.warning("Rango imposible descartado para posicion: %s/%s", tag, anchor)
+        return horizontal
+
+    def _range_details(self, rows: list[tuple], horizontal: dict[str, float], result: Estimate) -> list[dict]:
+        details = []
+        for _, anchor, _, distance, rssi, _ in rows:
+            used = anchor in horizontal
+            residual = None
+            if used and result.raw is not None:
+                residual = round(horizontal[anchor] - math.dist(result.raw, self.anchors[anchor][:2]), 3)
+            details.append({"anchor": anchor, "distance": round(distance, 3), "rssi": rssi,
+                            "used": used and result.raw is not None,
+                            "reason": None if used else "impossible_range", "residual": residual})
+        return details
 
     def _handle_range(self, payload: dict) -> None:
         """Compatibilidad con el formato historico de un rango por mensaje."""
@@ -254,23 +375,21 @@ class Engine:
         self._recover_from_clock_step(tag, now)
         if (measured_at < self.last_measurement_ts.get(tag, float("-inf"))
                 or measured_at <= self.buffer[tag].get(anchor, (float("-inf"), 0))[0]):
-            self._log_discard(tag, "ts no posterior a la anterior", sent_at)
+            self._discard(payload, STALE, "ts no posterior a la anterior", sent_at)
             return
         if anchor not in self.anchors:
             log.warning("Rango de anchor desconocido %s ignorado", anchor)
+            self._report_discard(payload, INVALID_INPUT, f"anchor desconocido: {anchor}")
             return
 
         if not self._store_ranges(tag, [(tag, anchor, ts, distance, rssi, json.dumps(payload))]):
             return
-        az = self.anchors[anchor][2]
         self.last_measurement_ts[tag] = measured_at
-        try:
-            horizontal = project_to_2d(distance, az, config.TAG_HEIGHT, config.RANGE_HEIGHT_TOLERANCE)
-        except ValueError:
+        horizontal = self._horizontal(tag, {anchor: distance})
+        if not horizontal:
             self.buffer[tag].pop(anchor, None)
-            log.warning("Rango imposible descartado para posicion: %s/%s", tag, anchor)
             return
-        self.buffer[tag][anchor] = (measured_at, horizontal)
+        self.buffer[tag][anchor] = (measured_at, horizontal[anchor])
         self._try_position(tag, ts, measured_at)
 
     def _warn(self, message: str, *args: object) -> None:
@@ -284,7 +403,8 @@ class Engine:
             return True
         with self.db.cursor() as cur:
             cur.execute("SELECT pg_try_advisory_lock(%s)", (ENGINE_LOCK_ID,))
-            if not cur.fetchone()[0]:
+            self.standby = not cur.fetchone()[0]
+            if self.standby:
                 self._warn("Otro motor ya procesa las rondas de esta base de datos; este queda en espera")
                 return False
             # PostgreSQL libera el bloqueo en unos 20 s si el equipo del motor desaparece de la red.
@@ -312,6 +432,7 @@ class Engine:
                 " VALUES (%s, %s, %s, %s, %s, %s)",
                 rows,
             )
+        self.last_round_at = rows[0][2]
         return True
 
     def _try_position(self, tag: str, ts: datetime, now: float) -> None:
@@ -327,69 +448,100 @@ class Engine:
         if self.last_position_ts.get(tag) == ts.timestamp():
             self.last_legacy_fix_ts[tag] = now
 
-    def _calculate_position(self, tag: str, ts: datetime, distances: dict[str, float]) -> None:
+    def _calculate_position(
+        self, tag: str, ts: datetime, horizontal: dict[str, float], cycle: str | None = None, source: str | None = None,
+    ) -> Estimate:
         now = ts.timestamp()
         if now <= self.last_position_ts.get(tag, float("-inf")):
-            return
-        anchor_ids = list(distances)
-        anchors_xy = np.array([self.anchors[anchor][:2] for anchor in anchor_ids])
-        measured = np.array([distances[anchor] for anchor in anchor_ids])
-        try:
-            raw_position, rms = trilaterate(
-                anchors_xy, measured,
-                initial_guess=self.last_position.get(tag),
-                min_spread=config.MIN_ANCHOR_SPREAD,
-            )
-        except ValueError as error:
-            log.warning("Posicion rechazada para %s: %s", tag, error)
-            return
-
-        if not math.isfinite(rms) or rms > config.MAX_RMS:
-            log.warning("Posicion rechazada para %s: RMS %.3f m", tag, rms)
-            return
+            return Estimate(STALE, "ts no posterior a la ultima posicion")
         dt = now - self.last_position_ts.get(tag, now)
-        candidate_filter = deepcopy(self.filters[tag])
-        filtered = candidate_filter.track(
-            raw_position, dt, config.MAX_INNOVATION, config.TRACK_TIMEOUT_S)
-        if filtered is None:
-            log.warning("Posicion rechazada para %s: incompatible con la trayectoria", tag)
-            return
-        if not all(np.isfinite(value).all() for value in (filtered, candidate_filter.x, candidate_filter.P)):
-            log.warning("Posicion rechazada para %s: resultado no finito", tag)
-            return
+        result = estimate(horizontal, self.anchors, Settings.from_config(), self.filters[tag],
+                          self.last_position.get(tag), dt)
+        if not self._store_result(tag, ts, len(horizontal), cycle, source, result):
+            self._warn("Posicion de %s en %s ya guardada por otro motor; no se publica", tag, ts)
+            return Estimate(REPEATED, "posicion ya guardada por otro motor", result.raw, result.rms)
+        self.outcomes[result.outcome] += 1
+        if not result.accepted:
+            log.warning("Ronda de %s sin posicion (%s): %s", tag, result.outcome, result.message)
+            return result
 
-        with self.db.cursor() as cur:
-            cur.execute(
-                "INSERT INTO positions (tag_id, ts, x, y, z, quality, n_anchors)"
-                " VALUES (%s, %s, %s, %s, %s, %s, %s)"
-                " ON CONFLICT DO NOTHING",
-                (tag, ts, float(filtered[0]), float(filtered[1]),
-                 config.TAG_HEIGHT, rms, len(anchor_ids)),
-            )
-            if cur.rowcount == 0:
-                self._warn("Posicion de %s en %s ya guardada por otro motor; no se publica", tag, ts)
-                return
-        self.filters[tag] = candidate_filter
+        self.filters[tag] = result.track
         self.last_position_ts[tag] = now
-        self.last_position[tag] = filtered
+        self.last_position[tag] = result.filtered
+        self.last_position_at = ts
         self.mqtt.publish(
             f"{config.TOPIC_POSITIONS}/{tag}",
             json.dumps({
                 "tag": tag,
                 "ts": ts.isoformat(),
-                "x": round(float(filtered[0]), 3),
-                "y": round(float(filtered[1]), 3),
-                "quality": round(rms, 3),
-                "n_anchors": len(anchor_ids),
+                "x": round(float(result.filtered[0]), 3),
+                "y": round(float(result.filtered[1]), 3),
+                "quality": round(result.rms, 3),
+                "n_anchors": len(horizontal),
             }),
         )
-        log.debug("%s -> (%.2f, %.2f) rms=%.2f n=%d", tag, filtered[0], filtered[1], rms, len(anchor_ids))
+        log.debug("%s -> (%.2f, %.2f) rms=%.2f n=%d", tag, *result.filtered, result.rms, len(horizontal))
+        return result
+
+    def _store_result(
+        self, tag: str, ts: datetime, n_anchors: int, cycle: str | None, source: str | None, result: Estimate,
+    ) -> bool:
+        """Guarda juntos la posicion y el resultado de la ronda. False si la posicion ya existia."""
+        raw = [None, None] if result.raw is None else [_finite(value) for value in result.raw]
+        filtered = [float(value) for value in result.filtered] if result.accepted else [None, None]
+        rms = None if result.rms is None else _finite(result.rms)
+        with self.db.transaction(), self.db.cursor() as cur:
+            if result.accepted:
+                cur.execute(
+                    "INSERT INTO positions (tag_id, ts, x, y, z, quality, n_anchors)"
+                    " VALUES (%s, %s, %s, %s, %s, %s, %s)"
+                    " ON CONFLICT DO NOTHING",
+                    (tag, ts, *filtered, self.calibration.tag_height, rms, n_anchors),
+                )
+                if cur.rowcount == 0:
+                    return False
+            cur.execute(
+                "INSERT INTO cycles (tag_id, ts, cycle, source, calibration_id, outcome, raw_x, raw_y, rms, x, y)"
+                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+                " ON CONFLICT DO NOTHING",
+                (tag, ts, cycle, source, self.calibration.version, result.outcome, *raw, rms, *filtered),
+            )
+        return True
+
+    def health(self) -> dict:
+        busy_since = self.busy_since
+        return {
+            "started_at": self.started_at.isoformat(),
+            "standby": self.standby,
+            "broker": self.mqtt.is_connected(),
+            "database": not self.db.closed,
+            "busy_s": 0 if busy_since is None else round(time.monotonic() - busy_since, 1),
+            "last_round_at": _iso(self.last_round_at),
+            "last_position_at": _iso(self.last_position_at),
+            "last_discard_at": _iso(self.last_discard_at),
+            "last_discard": self.last_discard,
+            "outcomes": dict(self.outcomes),
+            "calibration": self.calibration.version,
+            "settings": asdict(Settings.from_config()),
+        }
 
     def run(self) -> None:
         self.mqtt.reconnect_delay_set(max_delay=MQTT_MAX_RETRY_S)
         self.mqtt.connect_async(config.MQTT_HOST, config.MQTT_PORT)
         log.info("Motor de posicionamiento arrancado")
-        self.mqtt.loop_forever(retry_first_connection=True)
+        # Conexion propia: la del motor no envia nada mientras una consulta la tiene bloqueada.
+        health_client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
+        health_client.reconnect_delay_set(max_delay=MQTT_MAX_RETRY_S)
+        health_client.connect_async(config.MQTT_HOST, config.MQTT_PORT)
+        health_client.loop_start()
+        heartbeat = Heartbeat(health_client, "engine", self.health)
+        heartbeat.start()
+        try:
+            self.mqtt.loop_forever(retry_first_connection=True)
+        finally:
+            heartbeat.stop()
+            health_client.disconnect()
+            health_client.loop_stop()
 
 
 if __name__ == "__main__":

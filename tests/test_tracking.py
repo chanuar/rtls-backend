@@ -7,6 +7,7 @@ import numpy as np
 
 from rtls import config
 from rtls.engine import Engine
+from tests.support import anchor_rows, sent_positions
 
 ANCHORS = {"A0": (6.2, 2.2, 0.8), "A1": (7.37, 4.4, 0.8),
            "A2": (0.0, 4.4, 0.8), "A3": (0.0, 0.67, 0.8)}
@@ -19,15 +20,14 @@ class TrackingTest(unittest.TestCase):
 
     def restart(self):
         db = MagicMock(closed=False)
-        db.cursor.return_value.__enter__.return_value.fetchall.return_value = [
-            (anchor, *xyz) for anchor, xyz in ANCHORS.items()]
+        db.cursor.return_value.__enter__.return_value.fetchall.return_value = anchor_rows(ANCHORS)
         with patch("rtls.engine.psycopg.connect", return_value=db), patch("rtls.engine.mqtt.Client"):
             self.engine = Engine()
         self.sequence = 0
 
     def send(self, seconds, point, longer=None, active=tuple(ANCHORS)):
         """Devuelve si la ronda produjo una posicion."""
-        published = self.engine.mqtt.publish.call_count
+        published = len(sent_positions(self.engine))
         self.sequence += 1
         self.engine._handle_cycle({
             "tag": "T0", "cycle": self.sequence, "ts": (START + timedelta(seconds=seconds)).isoformat(),
@@ -35,7 +35,7 @@ class TrackingTest(unittest.TestCase):
                 np.array(ANCHORS[anchor]) - [*point, config.TAG_HEIGHT])) + (2 if anchor == longer else 0)}
                 for anchor in active],
         })
-        return self.engine.mqtt.publish.call_count > published
+        return len(sent_positions(self.engine)) > published
 
     def walk(self, rate, seconds, speed=1.2):
         for step in range(int(seconds * rate) + 1):

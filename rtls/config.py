@@ -15,6 +15,8 @@ MQTT_PORT = int(os.getenv("RTLS_MQTT_PORT", "1883"))
 
 TOPIC_RANGES = os.getenv("RTLS_TOPIC_RANGES", "rtls/ranges")
 TOPIC_POSITIONS = os.getenv("RTLS_TOPIC_POSITIONS", "rtls/positions")
+TOPIC_DIAGNOSTICS = os.getenv("RTLS_TOPIC_DIAGNOSTICS", "rtls/diagnostics")
+TOPIC_HEALTH = os.getenv("RTLS_TOPIC_HEALTH", "rtls/health")
 
 DATABASE_URL = os.getenv(
     "RTLS_DATABASE_URL",
@@ -26,7 +28,7 @@ RANGE_WINDOW_S = _number("RTLS_RANGE_WINDOW_S", "2.0", positive=True)
 # Adelanto máximo (s) de ts respecto al reloj del motor
 MAX_FUTURE_S = _number("RTLS_MAX_FUTURE_S", "2.0", minimum=0)
 MIN_ANCHORS = int(os.getenv("RTLS_MIN_ANCHORS", "3"))
-# Altura media a la que se lleva el tag (m), para corregir distancias 3D→2D
+# Altura del tag (m) con la que se crea la primera calibración; después manda la base de datos
 TAG_HEIGHT = _number("RTLS_TAG_HEIGHT", "1.0")
 if MIN_ANCHORS < 3:
     raise ValueError("RTLS_MIN_ANCHORS debe ser >= 3 para posicionar en 2D")
