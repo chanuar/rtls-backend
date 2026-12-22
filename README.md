@@ -37,7 +37,17 @@ Open the [local API explorer](http://localhost:8000/docs). Check `GET /anchors` 
 | --- | --- |
 | Live positions as they arrive | WebSocket `/ws/positions` |
 | The recorded path of T0 | `GET /positions/T0` with `start` and `end` in UTC |
+| Why the last round was accepted or rejected | `GET /diagnostics` or WebSocket `/ws/diagnostics` |
+| Which component is down | `GET /health` |
 | Sample counts per grid cell | `GET /heatmap` for the same period, optionally filtered by `tag_id` |
+
+To practise an accuracy test without boards, keep the tag still and give one anchor a constant error:
+
+```sh
+python -m tools.simulator --still 3 2 --bias A1=0.4
+```
+
+Then open **Instalación**, **Precisión** in the floor plan and measure the point X 3, Y 2. The report marks these results as synthetic.
 
 ## Switch to hardware
 

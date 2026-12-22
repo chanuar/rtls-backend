@@ -11,7 +11,7 @@
 
 `tools/mauwb_gateway.py` → MQTT `rtls/ranges` → `rtls/engine.py` → PostgreSQL and MQTT `rtls/positions/{tag}` → `rtls/api.py` → REST/WebSocket → frontend `src/store.ts` and `src/lib/api.ts` → React/SVG.
 
-- Backend: configuration in `rtls/config.py`; solver/filter in `rtls/positioning/`; initial schema in `sql/schema.sql`. There is no migration runner, authentication layer or calibration API.
+- Backend: configuration in `rtls/config.py`; solver/filter in `rtls/positioning/`; tables in `sql/schema.sql`, which the engine runs at every start to create what is missing; `sql/seed.sql` runs only on a new volume. Shared round estimation is in `rtls/positioning/estimate.py`, versioned calibration in `rtls/calibration.py`, offline comparison in `rtls/replay.py` and `rtls/accuracy.py`, and the installation endpoints in `rtls/routes/`. There is no migration runner for changes to existing tables and no authentication layer.
 - Frontend: geometry/flags in `src/config.ts`; replay/statistics in `src/lib/trajectory.ts`; transparent analysis rules in `src/lib/insights.ts`. No LLM or `/insights` endpoint is implemented.
 - Reuse this stack and existing helpers. Trace all callers before fixing a shared function. Prefer a focused change and an existing dependency or native control over a new abstraction.
 
@@ -27,9 +27,11 @@
 
 ## Contracts to preserve
 
-- Coordinates and distances use metres. X is depth from the entrance; Y is width; Z is height. Surveyed anchor coordinates live in PostgreSQL, while zones are currently frontend constants.
+- Coordinates and distances use metres. X is depth from the entrance; Y is width; Z is height. Surveyed anchor coordinates, tag height and zones live in PostgreSQL. Every calibration and zone change creates a version; `DEFAULT_ZONES` in the frontend only applies until a layout is saved.
 - Gateway range scale defaults to `0.01` (centimetres to metres). Keep height, range tolerance and filter calibration adjustable; hardware assumptions need measurements.
 - MQTT timestamps must carry a timezone. REST consumers send ISO UTC and the UI displays browser-local time. Reject invalid/non-finite values at input boundaries.
+- Diagnostics (`cycles`, `rtls/diagnostics/{tag}`) and heartbeats (`rtls/health/{component}`) are separate from positions. Replays read stored rounds and must not publish or write positions. A heartbeat older than 15 seconds is not current health.
+- Configuration writes use `base_version` and answer 409 when it is outdated. They reject browser origins other than this computer; that is not authentication.
 - Raw `ranges` support diagnosis; `positions` are derived. Do not silently remove data or replace rejected measurements with invented positions. RMS is a solver residual, not measured positional accuracy.
 - A cycle should yield at most one accepted position in the running engine. Rejected positions must not mutate filter state. One engine per database processes rounds, guarded by a PostgreSQL advisory lock, and a stored round is not stored again. A crash can still lose a round.
 - Demo data must require `VITE_DEMO=true`. A failed real connection must never switch to demo. The frontend demo has six synthetic anchors and three tags; it is not the physical five-board installation.
@@ -62,7 +64,7 @@ For meaningful logic changes, add the smallest regression check that fails for t
 ## Data and delivery
 
 - Inspect and preserve unrelated changes. Do not commit `.env`, virtual environments, build output, credentials, or employee-location captures.
-- Schema initialization runs only on a new PostgreSQL volume. Use an explicit migration for existing data. `docker compose down -v` destroys the database; do not use it as routine troubleshooting.
+- The engine creates missing tables at startup but never alters existing ones. Use an explicit migration to change existing tables or data. `docker compose down -v` destroys the database; do not use it as routine troubleshooting.
 - Current broker/database defaults are for a controlled development environment. Do not broaden network access as part of a routine fix. Security work must cover REST, WebSocket and MQTT, not just frontend controls or CORS.
 - For an audit, report severity, trigger, evidence, impact and a concrete next check; distinguish observed behavior from inference. Do not silently turn an audit into a remediation project.
 - Before editing a README, ask yourself: does someone installing, configuring or using the project need this information to complete a task or understand its behavior? Update it only when the answer is yes. Keep agent permissions, internal workflows, implementation notes and work summaries out of the README; put necessary agent instructions in AGENTS.md and report completed work in the response. Do not add documentation merely because a file or command changed.
