@@ -6,7 +6,7 @@ services:
       POSTGRES_PASSWORD: rtls
       POSTGRES_DB: rtls
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - pgdata18:/var/lib/postgresql
       - ./sql/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql
@@ -16,7 +16,6 @@ services:
     image: eclipse-mosquitto:2.1.4-alpine@sha256:fa12172a051310efe5bcb7a6a11b77bd5faacb82cbacd7742aa758bf024fd8e4
     ports:
       - "1883:1883"
-      - "9001:9001"
     volumes:
       - ./mosquitto.conf:/mosquitto/config/mosquitto.conf
 
