@@ -9,17 +9,25 @@ import json
 import logging
 import os
 import re
+import sys
 import time
 from collections import deque
 from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 from functools import partial
+from pathlib import Path
 
 import paho.mqtt.client as mqtt
 import serial
 from serial.tools import list_ports
 
+sys.path.insert(0, str(Path(__file__).parents[1]))
+
+from rtls.heartbeat import Heartbeat  # noqa: E402
+
 log = logging.getLogger("tools.mauwb_gateway")
+
+SOURCE = "gateway"
 
 SERIAL_TIMEOUT_S = 1
 RETRY_MIN_S = 1
@@ -158,6 +166,9 @@ class RangePublisher:
         self.client = client
         self.topic = topic
         self.lost = 0
+        self.sent_total = 0
+        self.lost_total = 0
+        self.last_round_at: str | None = None
         self._unsent: deque[mqtt.MQTTMessageInfo] = deque()
         self._connection_warnings: set[str] = set()
         client.on_connect = self._on_connect
@@ -165,6 +176,7 @@ class RangePublisher:
         client.on_disconnect = self._on_disconnect
 
     def publish(self, payload: dict) -> None:
+        self.last_round_at = datetime.now(timezone.utc).isoformat()
         self._count_dropped()
         # paho acepta rondas antes del CONNACK y las entregaria tarde.
         if not self.client.is_connected():
@@ -175,6 +187,7 @@ class RangePublisher:
             self._lose_round()
             return
         self._unsent.append(info)
+        self.sent_total += 1
         if self.lost:
             log.info("Publicacion MQTT recuperada. Rondas perdidas: %d como minimo", self.lost)
             self.lost = 0
@@ -201,6 +214,12 @@ class RangePublisher:
         if not self.lost:
             log.warning("MQTT no disponible: las rondas se pierden hasta recuperar la conexion")
         self.lost += 1
+        self.lost_total += 1
+
+    def health(self, source: str, port: str | None, port_open: bool | None) -> dict:
+        """El puerto abierto no implica medidas: last_round_at dice cuando llego la ultima."""
+        return {"source": source, "port": port, "port_open": port_open, "last_round_at": self.last_round_at,
+                "sent": self.sent_total, "lost": self.lost_total}
 
     def _warn_connection(self, message: str) -> None:
         if message not in self._connection_warnings:
@@ -252,19 +271,29 @@ def run(args: argparse.Namespace) -> None:
              args.port, args.baud, args.mqtt_host, args.mqtt_port, args.topic)
     # El puerto se abre al final para no leer rondas antes de poder publicarlas.
     publisher = connect_publisher(args.mqtt_host, args.mqtt_port, args.topic)
+    opened: list[serial.SerialBase] = []
+
+    def tracked_open() -> serial.SerialBase:
+        opened[:] = [open_port()]
+        return opened[0]
+
+    heartbeat = Heartbeat(publisher.client, "gateway", lambda: publisher.health(
+        SOURCE, args.port, bool(opened) and opened[0].is_open))
+    heartbeat.start()
     try:
         try:
-            source = open_port()
+            source = tracked_open()
         except (OSError, ValueError) as error:
             raise SystemExit(_open_error(args.port, error)) from None
-        for line in read_rounds(open_port, source, args.port):
+        for line in read_rounds(tracked_open, source, args.port):
             try:
                 payload = parse_at_range(line, args.distance_scale)
             except ValueError as error:
                 log.warning("Medida descartada: %s: %s", error, line[:160])
                 continue
-            publisher.publish(payload)
+            publisher.publish({**payload, "source": SOURCE})
     finally:
+        heartbeat.stop()
         publisher.close()
 
 

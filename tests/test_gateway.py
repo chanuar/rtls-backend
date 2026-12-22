@@ -212,15 +212,31 @@ class SimulatorTest(unittest.TestCase):
         client.connect = MagicMock(side_effect=ConnectionRefusedError)
         db = MagicMock()
         db.__enter__.return_value.cursor.return_value.__enter__.return_value.fetchall.return_value = [
-            ("A0", 0.0, 0.0, 0.8), ("A1", 5.0, 0.0, 0.8), ("A2", 5.0, 4.0, 0.8), ("A3", 0.0, 4.0, 0.8)]
+            (*row, None, None, None) for row in (
+                ("A0", 0.0, 0.0, 0.8), ("A1", 5.0, 0.0, 0.8), ("A2", 5.0, 4.0, 0.8), ("A3", 0.0, 4.0, 0.8))]
         with (patch("tools.simulator.psycopg.connect", return_value=db),
               patch("paho.mqtt.client.Client", return_value=client),
               patch("tools.simulator.time", Clock(interrupt_after=2)),
               patch.object(mauwb_gateway, "time", Clock()),
-              patch("builtins.print"),
+              patch("builtins.print"), patch("sys.argv", ["simulator"]),
               self.assertLogs(mauwb_gateway.log) as logs):
             simulator.main()
         self.assertIn("Rondas perdidas: 2", logs.output[-1])
+
+    def test_still_tag_stays_put_and_declares_a_synthetic_source(self):
+        anchors = {"A0": (0.0, 0.0, 1.0), "A1": (4.0, 0.0, 1.0)}
+        tag = simulator.WalkingTag("T0", anchors, 1.0, (4.0, 3.0), {"A1": 10.0})
+        for _ in range(5):
+            tag.step(1.0)
+        with patch("tools.simulator.random.gauss", return_value=0.0):
+            message = tag.cycle(1)
+        self.assertEqual([item["distance"] for item in message["ranges"]], [5.0, 13.0])
+        self.assertEqual(message["source"], "simulator")
+
+    def test_unusable_options_are_rejected(self):
+        for arguments in (["--rate", "0"], ["--still", "1", "nan"], ["--bias", "A1"], ["--bias", "A1=x"]):
+            with self.subTest(arguments), patch("sys.stderr"), self.assertRaises(SystemExit):
+                simulator._parse_args(arguments)
 
 
 if __name__ == "__main__":
