@@ -28,8 +28,8 @@ def project_to_2d(distance_3d: float, anchor_z: float, tag_z: float, tolerance: 
 
 
 def trilaterate(
-    anchors_xy: np.ndarray,   # shape (N, 2)
-    distances: np.ndarray,    # shape (N,) distancias horizontales en metros
+    anchors_xy: np.ndarray,
+    distances: np.ndarray,
     initial_guess: np.ndarray | None = None,
     min_spread: float = 0.08,
 ) -> tuple[np.ndarray, float]:

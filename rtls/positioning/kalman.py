@@ -78,9 +78,5 @@ class KalmanFilter2D:
             # Encaja si la velocidad media del hueco se parece más a la estimada que a estar parado
             walked = np.linalg.norm(x[2:]) * dt
             if np.linalg.norm(innovation) > max(max_innovation * self.r, walked / 2):
-                self.reset()
+                self.x = None
         return self.update(measurement, dt)
-
-    def reset(self) -> None:
-        self.x = None
-        self.P = None

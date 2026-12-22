@@ -11,13 +11,6 @@ class KalmanFilter2DTest(unittest.TestCase):
         np.testing.assert_array_equal(kf.update(np.array([3.0, 1.5]), dt=0.0), [3.0, 1.5])
         np.testing.assert_array_equal(kf.x, [3.0, 1.5, 0.0, 0.0])
 
-    def test_reset_discards_history(self):
-        kf = KalmanFilter2D()
-        kf.update(np.array([0.0, 0.0]), dt=0.0)
-        kf.update(np.array([1.0, 1.0]), dt=1.0)
-        kf.reset()
-        np.testing.assert_array_equal(kf.update(np.array([5.0, 4.0]), dt=1.0), [5.0, 4.0])
-
     def test_noisy_jump_is_damped_toward_previous_track(self):
         kf = KalmanFilter2D(process_noise=0.5, measurement_noise=0.3)
         for _ in range(10):
