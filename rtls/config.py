@@ -10,6 +10,7 @@ def _number(name: str, default: str, *, minimum: float = -math.inf, positive: bo
     return value
 
 
+API_PORT = int(os.getenv("RTLS_API_PORT", "8000"))
 MQTT_HOST = os.getenv("RTLS_MQTT_HOST", "localhost")
 MQTT_PORT = int(os.getenv("RTLS_MQTT_PORT", "1883"))
 

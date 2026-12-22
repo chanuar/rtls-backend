@@ -241,5 +241,5 @@ if __name__ == "__main__":
     import uvicorn
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
-    uvicorn.run(app, port=8000, loop="asyncio:SelectorEventLoop" if sys.platform == "win32" else "auto",
+    uvicorn.run(app, port=config.API_PORT, loop="asyncio:SelectorEventLoop" if sys.platform == "win32" else "auto",
                 timeout_graceful_shutdown=SHUTDOWN_TIMEOUT_S)
