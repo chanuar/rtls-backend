@@ -301,7 +301,8 @@ class MaUWBTest(unittest.TestCase):
         for _ in range(2):
             _on_mqtt_connect(client, None, None, SimpleNamespace(is_failure=False), None)
         self.assertEqual(client.subscribe.call_count, 2)
-        client.subscribe.assert_called_with(f"{config.TOPIC_POSITIONS}/#")
+        client.subscribe.assert_called_with([(f"{topic}/#", 0) for topic in (
+            config.TOPIC_POSITIONS, config.TOPIC_DIAGNOSTICS, config.TOPIC_HEALTH)])
         _on_mqtt_connect(client, None, None, SimpleNamespace(is_failure=True), None)
         self.assertEqual(client.subscribe.call_count, 2)
 

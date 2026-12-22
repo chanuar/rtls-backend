@@ -4,7 +4,9 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from rtls import api
+from fastapi import WebSocketDisconnect
+
+from rtls import api, live
 
 
 class FakeWebSocket:
@@ -23,7 +25,7 @@ class FakeWebSocket:
     async def receive_text(self):
         message = await self.receive()
         if message["type"] == "websocket.disconnect":
-            raise api.WebSocketDisconnect(message["code"])
+            raise WebSocketDisconnect(message["code"])
         return message["text"]
 
     async def send_text(self, data):
@@ -60,7 +62,7 @@ class LiveClientsTest(unittest.IsolatedAsyncioTestCase):
         healthy, healthy_task = self.connect()
         await asyncio.sleep(0)
         slow.reading.clear()
-        numbers = range(api.CLIENT_BACKLOG + 10)
+        numbers = range(live.CLIENT_BACKLOG + 10)
         with self.assertLogs("rtls.api", "WARNING") as logs:
             await self.publish(numbers)
             await asyncio.wait_for(slow_task, timeout=1)
@@ -73,7 +75,7 @@ class LiveClientsTest(unittest.IsolatedAsyncioTestCase):
         healthy.incoming.put_nowait({"type": "websocket.disconnect", "code": 1000})
         await asyncio.wait_for(healthy_task, timeout=1)
         self.assertEqual(asyncio.all_tasks(), tasks_before)
-        self.assertFalse(api._clients)
+        self.assertFalse(api._positions.clients)
 
     async def test_client_that_recovers_in_time_receives_everything_in_order(self):
         ws, task = self.connect()

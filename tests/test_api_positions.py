@@ -20,7 +20,7 @@ class PositionStreamTest(unittest.IsolatedAsyncioTestCase):
         self.cur = self.db.cursor.return_value.__aenter__.return_value
         self.cur.connection = self.db
         self.cur.execute = AsyncMock()
-        patcher = patch.object(api.psycopg.AsyncConnection, "connect", AsyncMock(return_value=self.db))
+        patcher = patch.object(psycopg.AsyncConnection, "connect", AsyncMock(return_value=self.db))
         patcher.start()
         self.addCleanup(patcher.stop)
 

@@ -22,7 +22,7 @@ class PositionMessageTest(unittest.IsolatedAsyncioTestCase):
 
         clients = [asyncio.Queue(), asyncio.Queue()]
         with patch.object(api, "_loop", asyncio.get_running_loop()), \
-                patch.object(api, "_clients", dict.fromkeys(clients)):
+                patch.object(api._positions, "clients", dict.fromkeys(clients)):
             for payload in invalid:
                 with self.subTest(payload=payload[:80]), self.assertLogs("rtls.api", "WARNING"):
                     await asyncio.to_thread(api._on_mqtt_message, None, None,

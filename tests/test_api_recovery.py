@@ -38,7 +38,7 @@ class ApiRecoveryTest(unittest.IsolatedAsyncioTestCase):
                         connections = [db, db]
                     else:
                         connections = [psycopg.OperationalError("offline"), db]
-                    with patch.object(api.psycopg.AsyncConnection, "connect",
+                    with patch.object(psycopg.AsyncConnection, "connect",
                                       new_callable=AsyncMock, side_effect=connections) as connect:
                         with self.assertRaises(HTTPException) as failure:
                             await query(*args)
