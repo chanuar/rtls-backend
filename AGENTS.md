@@ -31,7 +31,7 @@
 - Gateway range scale defaults to `0.01` (centimetres to metres). Keep height, range tolerance and filter calibration adjustable; hardware assumptions need measurements.
 - MQTT timestamps must carry a timezone. REST consumers send ISO UTC and the UI displays browser-local time. Reject invalid/non-finite values at input boundaries.
 - Diagnostics (`cycles`, `rtls/diagnostics/{tag}`) and heartbeats (`rtls/health/{component}`) are separate from positions. Replays read stored rounds and must not publish or write positions. A heartbeat older than 15 seconds is not current health.
-- Configuration writes use `base_version` and answer 409 when it is outdated. They reject browser origins other than this computer; that is not authentication.
+- Configuration writes use `base_version` and answer 409 when it is outdated. The API answers only to a local `Host` and `Origin` (`rtls/local_only.py`), over REST and WebSocket; that is not authentication, and serving other computers means changing it on purpose.
 - Raw `ranges` support diagnosis; `positions` are derived. Do not silently remove data or replace rejected measurements with invented positions. RMS is a solver residual, not measured positional accuracy.
 - A cycle should yield at most one accepted position in the running engine. Rejected positions must not mutate filter state. One engine per database processes rounds, guarded by a PostgreSQL advisory lock, and a stored round is not stored again. A crash can still lose a round.
 - Demo data must require `VITE_DEMO=true`. A failed real connection must never switch to demo. The frontend demo has six synthetic anchors and three tags; it is not the physical five-board installation.
@@ -53,11 +53,11 @@ Only install when dependencies are missing or the lockfile changed. `npm` is equ
 From `rtls-backend/`, with a working installed Python environment:
 
 ```powershell
-.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+.\.venv\Scripts\python.exe tests/run_all.py
 .\.venv\Scripts\python.exe -m pip check
 ```
 
-Backend tests mock database/MQTT but exercise the real numerical solver. If the interpreter does not launch, report the check as blocked; do not call that a test failure or pass. Virtual environments are machine-local and must not be committed.
+`tests/run_all.py` needs Docker: it starts a disposable PostgreSQL and Mosquitto, runs every test file, and runs the engine, API and gateway as real processes with a fake board and network cuts (`tests/test_stack.py`). Without Docker, `python -m unittest discover -s tests` runs the rest and skips those. If the interpreter does not launch, report the check as blocked; do not call that a test failure or pass. Virtual environments are machine-local and must not be committed.
 
 For meaningful logic changes, add the smallest regression check that fails for the bug. Run the relevant suite and frontend build when appropriate. Connection/recovery changes also need a disposable PostgreSQL/MQTT integration trial. Hardware accuracy requires actual boards and surveyed ground truth; simulations cannot establish it.
 
