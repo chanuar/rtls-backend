@@ -146,14 +146,21 @@ class CollectorTest(unittest.TestCase):
     def test_status_shows_an_anchor_that_hears_no_tag(self):
         self.send("A5/status", {"uptime_ms": 5}, 99.0)
         anchor = self.collector.health()["anchors"]["A5"]
-        self.assertEqual((anchor["seen_at"], anchor["last_report_at"]), (NOW.isoformat(), None))
+        self.assertEqual((anchor["seen_at"], anchor["last_report_at"], anchor["link"]), (NOW.isoformat(), None, None))
         self.assertEqual(self.collector.invalid, 0)
+
+    def test_status_tells_which_network_the_anchor_uses(self):
+        for link in ("ethernet", "wifi"):
+            self.send("A5/status", {"uptime_ms": 5, "link": link}, 99.0)
+            self.send("A5", body({"A5": 1.0}), 99.0)
+            self.assertEqual(self.collector.health()["anchors"]["A5"]["link"], link)
 
     def test_noise_is_counted_and_does_not_stop_the_collector(self):
         for topic, payload in (("A0", b"{"), ("A0", b"[]"), ("A0", b"\xff"), ("A0/otro", b"{}"), ("", b"{}"),
-                               ("A0/status", b"{}"), ("A0", b" " * 5000)):
+                               ("A0/status", b"{}"), ("A0/status", b'{"uptime_ms": 1, "link": []}'),
+                               ("A0", b" " * 5000)):
             self.collector.receive(1.0, f"rtls/reports/{topic}", payload)
-        self.assertEqual(self.collector.invalid, 7)
+        self.assertEqual(self.collector.invalid, 8)
         self.assertEqual(self.collector.anchors, {})
 
 

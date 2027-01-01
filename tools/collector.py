@@ -27,6 +27,7 @@ log = logging.getLogger("tools.collector")
 
 SOURCE = "collector"
 STATUS = "status"
+LINKS = ("ethernet", "wifi")
 REPEATED_WARNING_S = 60.0
 IDLE_WAIT_S = 1.0
 
@@ -36,11 +37,12 @@ class AnchorState:
     clock: AnchorClock = field(default_factory=AnchorClock)
     seen_at: str | None = None
     last_report_at: str | None = None
+    link: str | None = None
     reports: int = 0
     late: int = 0
 
     def health(self) -> dict:
-        return {"seen_at": self.seen_at, "last_report_at": self.last_report_at,
+        return {"seen_at": self.seen_at, "last_report_at": self.last_report_at, "link": self.link,
                 "reports": self.reports, "late": self.late}
 
 
@@ -88,6 +90,9 @@ class Collector:
             data = decode(payload)
             report = None if kind == STATUS else parse_report(anchor, data)
             uptime_s = uptime(data)
+            link = data.get("link")
+            if link is not None and link not in LINKS:
+                raise ValueError("link desconocido")
         except (ValueError, TypeError, RecursionError) as error:
             self.invalid += 1
             self._warn(f"invalid/{topic}", "Informe no válido en %s: %s", topic, error)
@@ -101,6 +106,7 @@ class Collector:
             self._warn(f"restart/{anchor}", "%s se ha reiniciado; si se repite, hay dos placas con ese ID", anchor)
         state.seen_at = datetime.now(timezone.utc).isoformat()
         if report is None:
+            state.link = link
             return
         state.last_report_at = state.seen_at
         state.reports += 1
