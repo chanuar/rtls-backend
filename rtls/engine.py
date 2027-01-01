@@ -18,6 +18,7 @@ import psycopg
 from . import calibration, config
 from .calibration import Calibration
 from .heartbeat import Heartbeat
+from .messages import finite_number, tag_id, text_id
 from .positioning.estimate import Estimate, Settings, estimate, horizontal_distances
 from .positioning.kalman import KalmanFilter2D
 
@@ -58,30 +59,10 @@ def _timestamp(value: object | None, now: datetime) -> datetime:
     return parsed
 
 
-def _id(value: object, name: str) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"{name} debe ser texto no vacio")
-    return value.strip()
-
-
-def _tag(value: object) -> str:
-    tag = _id(value, "tag")
-    if not tag.isprintable() or any(character in tag for character in "+#/"):
-        raise ValueError("tag no puede contener +, #, / ni caracteres de control")
-    return tag
-
-
-def _number(value: object, name: str, *, positive: bool = False) -> float:
-    result = float(value)
-    if not math.isfinite(result) or (positive and result <= 0):
-        raise ValueError(f"{name} no es valido")
-    return result
-
-
 def _cycle(value: object) -> str:
     if isinstance(value, bool) or not isinstance(value, (int, str)):
         raise ValueError("cycle debe ser un numero o texto")
-    return _id(str(value), "cycle")
+    return text_id(str(value), "cycle")
 
 
 def _source(payload: object) -> str | None:
@@ -228,7 +209,7 @@ class Engine:
             self.busy_since = None
 
     def _discard(self, payload: dict, outcome: str, reason: str, sent_at: object) -> None:
-        self._log_discard(_tag(payload["tag"]), reason, sent_at)
+        self._log_discard(tag_id(payload["tag"]), reason, sent_at)
         self._report_discard(payload, outcome, reason)
 
     def _report_discard(self, payload: object, outcome: str, reason: str) -> None:
@@ -238,7 +219,7 @@ class Engine:
         self.outcomes[outcome] += 1
         self.last_discard_at, self.last_discard = datetime.now(timezone.utc), outcome
         try:
-            tag = _tag(payload.get("tag") if isinstance(payload, dict) else None)
+            tag = tag_id(payload.get("tag") if isinstance(payload, dict) else None)
         except ValueError:
             return
         self._publish_diagnostic(tag, {"cycle": None, "ts": None, "source": _source(payload), "ranges": [],
@@ -275,7 +256,7 @@ class Engine:
             state.pop(tag, None)
 
     def _handle_cycle(self, payload: dict) -> None:
-        tag = _tag(payload.get("tag"))
+        tag = tag_id(payload.get("tag"))
         cycle = _cycle(payload.get("cycle"))
         now = datetime.now(timezone.utc)
         sent_at = _timestamp(payload.get("ts"), now)
@@ -299,14 +280,14 @@ class Engine:
         for item in raw_ranges:
             if not isinstance(item, dict):
                 raise ValueError("cada rango debe ser un objeto")
-            anchor = _id(item.get("anchor"), "anchor")
+            anchor = text_id(item.get("anchor"), "anchor")
             if anchor not in self.anchors:
                 raise ValueError(f"anchor desconocido: {anchor}")
             if anchor in seen:
                 raise ValueError(f"anchor repetido en el ciclo: {anchor}")
             seen.add(anchor)
-            distance = _number(item.get("distance"), "distance", positive=True)
-            rssi = None if item.get("rssi") is None else _number(item["rssi"], "rssi")
+            distance = finite_number(item.get("distance"), "distance", positive=True)
+            rssi = None if item.get("rssi") is None else finite_number(item["rssi"], "rssi")
             distances[anchor] = distance
             rows.append((tag, anchor, ts, distance, rssi, None if rows else json.dumps(payload)))
 
