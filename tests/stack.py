@@ -14,6 +14,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
+import paho.mqtt.client as mqtt
 import psycopg
 from websockets.sync.client import connect
 
@@ -132,6 +133,39 @@ class Board:
                 "ancid:(0,1,2,3),rssi:(-70.10,-71.20,-72.30,-73.40)")
 
 
+class Anchors:
+    """Imita anchors conectados a la red: cada uno publica solo la distancia que mide él."""
+
+    def __init__(self, broker_port: int, topic: str, rate: float = 5.0) -> None:
+        self.topic = topic
+        self.rate = rate
+        self.point = (3.0, 2.0)
+        self.connected = list(ANCHORS)
+        self.started = time.monotonic()
+        self.stopped = threading.Event()
+        self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
+        self.client.reconnect_delay_set(1, 1)
+        self.client.connect_async("127.0.0.1", broker_port, 5)
+        self.client.loop_start()
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self) -> None:
+        sequence = 0
+        while not self.stopped.wait(1 / self.rate):
+            sequence = (sequence + 1) % 256
+            for anchor in list(self.connected):
+                if self.client.is_connected():
+                    self.client.publish(f"{self.topic}/{anchor}", json.dumps({
+                        "tag": "T0", "cycle": sequence, "uptime_ms": round(1000 * (time.monotonic() - self.started)),
+                        "ranges": [{"anchor": anchor,
+                                    "distance": round(math.dist(ANCHORS[anchor], (*self.point, TAG_HEIGHT)), 4)}]}))
+
+    def close(self) -> None:
+        self.stopped.set()
+        self.client.disconnect()
+        self.client.loop_stop()
+
+
 class Stack:
     def __init__(self, database_url: str, mqtt_port: int, api_port: int = 0) -> None:
         self.name = f"rtls_stack_{uuid.uuid4().hex[:12]}"
@@ -154,7 +188,7 @@ class Stack:
             "RTLS_MQTT_HOST": "127.0.0.1", "RTLS_MQTT_PORT": str(self.broker.port),
             "RTLS_DATABASE_URL": psycopg.conninfo.make_conninfo(self.direct_url, host="127.0.0.1", port=self.database.port),
             **{f"RTLS_TOPIC_{topic}": f"{self.name}/{topic.lower()}"
-               for topic in ("RANGES", "POSITIONS", "DIAGNOSTICS", "HEALTH")},
+               for topic in ("REPORTS", "RANGES", "POSITIONS", "DIAGNOSTICS", "HEALTH")},
         }
 
     def start(self, name: str, *command: str) -> subprocess.Popen:
@@ -167,6 +201,12 @@ class Stack:
         self.start("api", "-m", "rtls.api")
         self.start("engine", "-m", "rtls.engine")
         self.start("gateway", "tools/mauwb_gateway.py", "--port", f"socket://127.0.0.1:{self.board.port}")
+
+    def start_with_network_anchors(self) -> Anchors:
+        self.start("api", "-m", "rtls.api")
+        self.start("engine", "-m", "rtls.engine")
+        self.start("collector", "-m", "tools.collector")
+        return Anchors(self.broker.port, self.env["RTLS_TOPIC_REPORTS"])
 
     def kill(self, name: str) -> None:
         process = self.processes.pop(name)

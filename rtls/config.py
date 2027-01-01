@@ -14,6 +14,7 @@ API_PORT = int(os.getenv("RTLS_API_PORT", "8000"))
 MQTT_HOST = os.getenv("RTLS_MQTT_HOST", "localhost")
 MQTT_PORT = int(os.getenv("RTLS_MQTT_PORT", "1883"))
 
+TOPIC_REPORTS = os.getenv("RTLS_TOPIC_REPORTS", "rtls/reports")
 TOPIC_RANGES = os.getenv("RTLS_TOPIC_RANGES", "rtls/ranges")
 TOPIC_POSITIONS = os.getenv("RTLS_TOPIC_POSITIONS", "rtls/positions")
 TOPIC_DIAGNOSTICS = os.getenv("RTLS_TOPIC_DIAGNOSTICS", "rtls/diagnostics")
@@ -24,6 +25,8 @@ DATABASE_URL = os.getenv(
     "postgresql://rtls:rtls@localhost:5432/rtls",
 )
 
+# Espera (s) desde la medida hasta cerrar una ronda con lo que hayan enviado los anchors
+MERGE_WINDOW_S = _number("RTLS_MERGE_WINDOW_S", "0.06", positive=True)
 # Un numero de ronda repetido dentro de este tiempo (s) es una retransmision
 RANGE_WINDOW_S = _number("RTLS_RANGE_WINDOW_S", "2.0", positive=True)
 # Adelanto máximo (s) de ts respecto al reloj del motor

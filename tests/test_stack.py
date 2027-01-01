@@ -21,6 +21,10 @@ class StackCase(unittest.TestCase):
     def setUpClass(cls):
         cls.stack = Stack(DATABASE_URL, int(MQTT_PORT))
         cls.addClassCleanup(cls.stack.close)
+        cls.start()
+
+    @classmethod
+    def start(cls):
         cls.stack.start_all()
 
     def setUp(self):
@@ -216,6 +220,42 @@ class OutageTest(StackCase):
         self.stack.kill("engine")
         self.wait_for_rounds()
         self.stack.processes["engine"] = self.stack.processes.pop("standby")
+
+
+class NetworkAnchorsTest(StackCase):
+    @classmethod
+    def start(cls):
+        cls.anchors = cls.stack.start_with_network_anchors()
+        cls.addClassCleanup(cls.anchors.close)
+
+    def test_separate_reports_become_one_stored_round(self):
+        last = self.wait_for_rounds()
+        self.assertEqual(last["source"], "collector")
+        self.assertEqual([item["anchor"] for item in last["ranges"]], list(ANCHORS))
+        self.assert_near(last["position"], self.anchors.point)
+        raw = eventually(lambda: self.stack.rows("SELECT raw FROM ranges WHERE ts = %s AND raw IS NOT NULL", last["ts"]))
+        self.assertEqual(raw[0][0]["reporters"], list(ANCHORS))
+        outcomes = self.stack.get(f"/diagnostics/T0/period?{self.period()}")["outcomes"]
+        self.assertGreater(outcomes["accepted"], 0)
+
+    def test_disconnected_anchor_is_visible_and_the_rest_keep_positioning(self):
+        self.addCleanup(setattr, self.anchors, "connected", list(ANCHORS))
+        self.anchors.connected = ["A0", "A1", "A2"]
+        eventually(lambda: len(self.wait_for_rounds()["ranges"]) == 3)
+        before = eventually(lambda: self.stack.get("/health")["gateway"]["detail"])["anchors"]
+        later = eventually(lambda: (a := self.stack.get("/health")["gateway"]["detail"]["anchors"])
+                           and a["A0"]["reports"] > before["A0"]["reports"] + 5 and a)
+        self.assertEqual(list(later), list(ANCHORS))
+        self.assertGreater(later["A0"]["seen_at"], later["A3"]["seen_at"])
+
+    def test_broker_outage_recovers_without_restarting_the_collector(self):
+        self.stack.broker.cut()
+        try:
+            eventually(lambda: self.stack.get("/health")["broker"]["status"] == "down")
+        finally:
+            self.stack.broker.restore()
+        self.wait_for_rounds()
+        self.assertIsNone(self.stack.processes["collector"].poll())
 
 
 if __name__ == "__main__":
