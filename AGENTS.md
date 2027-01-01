@@ -1,6 +1,6 @@
 # RTLS backend
 
-Serial gateway, MQTT positioning engine, PostgreSQL and FastAPI for a pharmacy UWB positioning system. The interface is a separate Git repository, `rtls-frontend`, usually cloned beside this one. Log and error messages are Spanish; keep the files in UTF-8.
+Anchor collector, serial gateway, MQTT positioning engine, PostgreSQL and FastAPI for a pharmacy UWB positioning system. The interface is a separate Git repository, `rtls-frontend`, usually cloned beside this one. Log and error messages are Spanish; keep the files in UTF-8.
 
 ## Commands
 
@@ -13,14 +13,14 @@ From this directory, with the interpreter of the project environment:
 .\.venv\Scripts\python.exe -m pip check
 ```
 
-- `run_all.py` starts a disposable PostgreSQL and Mosquitto, runs every test file, and runs the engine, API and gateway as real processes with a fake board and network cuts. It fails if any test is skipped.
+- `run_all.py` starts a disposable PostgreSQL and Mosquitto, runs every test file, and runs the engine, API, gateway and collector as real processes with a fake board, fake network anchors and network cuts. It fails if any test is skipped.
 - If the interpreter or Docker does not start, report the check as blocked, not as a failure or a pass.
 - Start the API with `python -m rtls.api`. Plain `uvicorn rtls.api:app` does not work on Windows.
 - `tools/simulator.py` writes synthetic history to the configured database. Use a test database.
 
 ## Data flow
 
-`tools/mauwb_gateway.py` or the A0 Wi-Fi firmware → MQTT `rtls/ranges` → `rtls/engine.py` → PostgreSQL and MQTT `rtls/positions/{tag}` → `rtls/api.py` → REST and WebSocket. Run only one publisher for A0.
+Network anchors → MQTT `rtls/reports/{anchor}` → `tools/collector.py`, or `tools/mauwb_gateway.py`, or the A0 Wi-Fi firmware → MQTT `rtls/ranges` → `rtls/engine.py` → PostgreSQL and MQTT `rtls/positions/{tag}` → `rtls/api.py` → REST and WebSocket. Run only one of the three publishers. `rtls/merging.py` holds the merge rules without network or clock.
 
 ## Database
 
@@ -36,6 +36,7 @@ From this directory, with the interpreter of the project environment:
 - Surveyed anchor coordinates, tag height and zones live in PostgreSQL. Every calibration and zone change creates a version.
 - `RTLS_TAG_HEIGHT` only seeds the first calibration.
 - The gateway range scale defaults to `0.01` (centimetres to metres). Keep height, range tolerance and filter calibration adjustable. Hardware assumptions need measurements.
+- Anchor reports carry `uptime_ms`, not a date, and may hold the whole round or only the distance of that anchor. The collector emits one round per tag and cycle, in measurement order, and never reopens a closed one.
 - MQTT timestamps must carry a timezone. Reject invalid and non-finite values at input boundaries.
 - A cycle yields at most one accepted position in the running engine. A rejected position must not change the filter state.
 - RMS is a solver residual, not measured positional accuracy.
@@ -46,7 +47,7 @@ From this directory, with the interpreter of the project environment:
 ## Network and security
 
 - The API answers only to a local `Host` and `Origin`, over REST and WebSocket (`rtls/local_only.py`). That is not authentication, and serving other computers means changing it on purpose.
-- MQTT port 1883 is open to the local network without a password because the A0 Wi-Fi firmware publishes to it.
+- MQTT port 1883 is open to the local network without a password because the anchors publish to it.
 - The project runs only on localhost, so authentication, TLS and other deployment work is deferred. Do not make it a requirement for local work, and do not broaden network access as part of a routine fix.
 - When security work is requested, it must cover REST, WebSocket and MQTT, not just frontend controls or CORS.
 

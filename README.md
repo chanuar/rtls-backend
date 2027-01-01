@@ -1,6 +1,6 @@
 # ![RTLS positioning engine](docs/header.svg)
 
-Four fixed ultra-wideband (UWB) anchors measure distances to a mobile tag. This Python service uses those ranges to estimate where the tag is on the pharmacy floor. PostgreSQL keeps the route for replay, and FastAPI streams accepted positions to the [RTLS floor plan](https://github.com/chanuar/rtls-frontend).
+Fixed ultra-wideband (UWB) anchors measure distances to a mobile tag. This Python service uses those ranges to estimate where the tag is on the pharmacy floor. PostgreSQL keeps the route for replay, and FastAPI streams accepted positions to the [RTLS floor plan](https://github.com/chanuar/rtls-frontend).
 
 [Run the simulator](#run-the-simulator) · [Set up the physical boards](HARDWARE.md)
 
@@ -10,7 +10,7 @@ Four fixed ultra-wideband (UWB) anchors measure distances to a mobile tag. This 
 
 Imagine standing at T0. One distance tells you how far you are from A0, but leaves many possible positions. Each extra anchor adds another constraint. With the tag height fixed, the engine looks for the point on the floor plan whose predicted distances best match the measured ones.
 
-1. **Measure.** The gateway anchor A0 sends a timestamped round of distances to the MQTT topic `rtls/ranges`, either over Wi-Fi or through the USB bridge.
+1. **Measure.** The anchors connected to the network report their distances over MQTT, and the collector joins them into one timestamped round on `rtls/ranges`. A single anchor can also publish whole rounds over Wi-Fi or through the USB bridge.
 2. **Locate.** The engine fits an X/Y position to the surveyed anchor coordinates at the configured tag height. A poor fit is rejected before the Kalman filter updates the track. The reported RMS residual tells you how well the ranges agree with the estimate. Use surveyed reference points to measure accuracy on the floor.
 3. **Record and stream.** Accepted positions are stored in PostgreSQL and published over MQTT. FastAPI exposes the live stream over WebSocket and reads the database for route and heatmap queries.
 
@@ -51,4 +51,4 @@ Then open **Instalación**, **Precisión** in the floor plan and measure the poi
 
 ## Switch to hardware
 
-The physical setup uses five Makerfabs MaUWB boards. Four anchors stay put and T0 travels with the object being tracked. Stop the simulator, measure your anchor coordinates and check T0 against known points. The [hardware and calibration guide](HARDWARE.md) covers Wi-Fi firmware, the USB gateway, MQTT messages and calibration.
+The physical setup uses Makerfabs MaUWB boards. The anchors stay put and a tag travels with each object being tracked. Stop the simulator, measure your anchor coordinates and check T0 against known points. The [hardware and calibration guide](HARDWARE.md) covers network anchors, the USB gateway, MQTT messages and calibration.

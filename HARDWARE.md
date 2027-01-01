@@ -1,15 +1,29 @@
 # Hardware and calibration
 
-Use four fixed Makerfabs MaUWB ESP32S3 boards (A0 through A3) and one mobile tag (T0). These settings apply to the DW3000 model with AT firmware. Check the command set for your installed firmware before changing a board. [Makerfabs firmware and examples](https://github.com/Makerfabs/MaUWB_ESP32S3-with-STM32-AT-Command)
+Use at least three fixed Makerfabs anchors and one or more mobile tags. The anchors can be MaUWB for Home Assistant boards (MAUWBHA02, with Ethernet and PoE) or MaUWB ESP32S3 boards with a display. Tags can be MaUWB ESP32S3 or MaUWB Direct (MADIR01). These settings apply to the DW3000 models with AT firmware. Check the command set for your installed firmware before changing a board. [Makerfabs firmware and examples](https://github.com/Makerfabs/MaUWB_ESP32S3-with-STM32-AT-Command)
 
 ## Choose one publisher
 
-- **Wi-Fi firmware.** The A0 sketch in the hardware workspace (`arduino/mauwb_a0`) sends ranges directly to MQTT after synchronizing its clock over NTP. Configure the local Wi-Fi network, broker and time server in that workspace. USB can supply power. Leave the Python serial gateway stopped.
-- **USB bridge firmware.** Connect only A0 to the gateway computer. Its firmware must print `AT+RANGE` lines over USB at 115200 baud. Run `python tools/mauwb_gateway.py --port COM5 --mqtt-host localhost`, substituting the actual serial port and broker. Linux serial devices often look like `/dev/ttyACM0`. If the port cannot be opened at startup, the gateway exits and lists the available ports. If A0 is unplugged later, plug it back into the same USB socket and the gateway reopens the port by itself.
+- **Network anchors and the collector.** Every anchor runs the same sketch (`arduino/mauwb_anchor` in the hardware workspace) with its own ID, and sends what it hears over Ethernet or Wi-Fi to `rtls/reports/{anchor}`. Run `python -m tools.collector` on the computer. It joins the reports of each measurement into one round and publishes it to `rtls/ranges`. Any number of anchors can be connected, from one to all of them. An anchor without network keeps measuring for the rest.
+- **Single A0 over Wi-Fi.** The A0 sketch in the hardware workspace (`arduino/mauwb_a0`) sends ranges directly to MQTT after synchronizing its clock over NTP. Configure the local Wi-Fi network, broker and time server in that workspace. USB can supply power. Leave the Python serial gateway stopped.
+- **USB bridge.** Connect only A0 to the gateway computer. Its firmware must print `AT+RANGE` lines over USB at 115200 baud. Run `python tools/mauwb_gateway.py --port COM5 --mqtt-host localhost`, substituting the actual serial port and broker. Linux serial devices often look like `/dev/ttyACM0`. If the port cannot be opened at startup, the gateway exits and lists the available ports. If A0 is unplugged later, plug it back into the same USB socket and the gateway reopens the port by itself.
 
-A1 through A3 and the mobile tag need power and a UWB radio link. Stop the simulator before publishing physical ranges under T0. The simulator loads anchor coordinates at startup, so restart it after changing the layout.
+Run only one of the three. Anchors that do not publish, and the tags, only need power and a UWB radio link. Stop the simulator before publishing physical ranges under T0. The simulator loads anchor coordinates at startup, so restart it after changing the layout.
+
+## Connect several anchors
+
+1. Add every anchor under **Instalación**, **Calibración** before it starts measuring. The engine rejects the whole round when it contains an anchor that is not in the calibration.
+2. Load the sketch on each board with its own `ANCHOR_ID` and the LAN address of the computer in `MQTT_HOST`. Reserve that address in the router so it does not change.
+3. Allow inbound TCP 1883 in the computer firewall for the local network.
+4. Start `python -m tools.collector` along with the engine and the API. **Instalación**, **Estado** lists each anchor from the first time it connects.
+
+The collector closes each round `RTLS_MERGE_WINDOW_S` after the measurement, with the reports received by then. Distances for the same anchor count once. If two reports disagree by more than 5 cm, the one from the anchor itself is kept and the conflict is counted in the heartbeat. The boards need no clock: each report carries the time since the board started, and the collector converts it. A report that arrives after its round has closed is dropped and counted as late.
+
+Whether each anchor reports the whole round or only its own distance depends on the AT firmware and has not been checked with the boards. The collector accepts both. With own distances only, at least three anchors must be connected near the tag to get a position. To find out, read the `AT+RANGE` lines of two anchors over USB at the same time.
 
 ## Assign the roles
+
+The common anchor sketch sends this configuration by itself. MaUWB Direct tags have no ESP32 and are configured over USB with the Makerfabs desktop tool.
 
 Configure one board at a time. For the documented AT firmware, send `AT?` and `AT+RESTORE`, then the row for that board:
 
@@ -19,9 +33,12 @@ Configure one board at a time. For the documented AT firmware, send `AT?` and `A
 | A1 | `AT+SETCFG=1,1,1,1` |
 | A2 | `AT+SETCFG=2,1,1,1` |
 | A3 | `AT+SETCFG=3,1,1,1` |
+| A4 | `AT+SETCFG=4,1,1,1` |
+| A5 | `AT+SETCFG=5,1,1,1` |
 | T0 | `AT+SETCFG=0,0,1,1` |
+| T1 | `AT+SETCFG=1,0,1,1` |
 
-Send `AT+SETCAP=10,10,0`, `AT+SETRPT=1`, `AT+SAVE` and `AT+RESTART` to each board in order. Check for `OK` and confirm its role and ID after reboot. The example uses 6.8 Mbps with filtering enabled. Keep the radio settings consistent across the five boards.
+Send `AT+SETCAP=10,10,0`, `AT+SETRPT=1`, `AT+SAVE` and `AT+RESTART` to each board in order. Check for `OK` and confirm its role and ID after reboot. The example uses 6.8 Mbps with filtering enabled. Keep the radio settings and `SETCAP` identical on every board.
 
 ## Survey the floor
 
@@ -92,7 +109,8 @@ The default solver needs at least three anchors that are not close to a straight
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `RTLS_MIN_ANCHORS` | `3` | Set to 4 to require all four anchors |
+| `RTLS_MIN_ANCHORS` | `3` | Anchors required for a position |
+| `RTLS_MERGE_WINDOW_S` | `0.06` s | How long the collector waits for the other anchors. Raise it if **Estado** counts many late reports, and keep it below the time between two rounds of a tag |
 | `RTLS_TAG_HEIGHT` | `1.0` m | Tag height for the first calibration. After that, change it under **Instalación**, **Calibración** |
 | `RTLS_RANGE_HEIGHT_TOLERANCE` | `0.1` m | Noise allowance near the vertical separation |
 | `RTLS_RANGE_WINDOW_S` | `2.0` s | A cycle number repeated within this time counts as a retransmission |
