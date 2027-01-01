@@ -15,7 +15,9 @@ Run only one of the three. Anchors that do not publish, and the tags, only need 
 1. Add every anchor under **Instalación**, **Calibración** before it starts measuring. The engine rejects the whole round when it contains an anchor that is not in the calibration.
 2. Load the sketch on each board with its own `ANCHOR_ID` and the LAN address of the computer in `MQTT_HOST`. Reserve that address in the router so it does not change.
 3. Allow inbound TCP 1883 in the computer firewall for the local network.
-4. Start `python -m tools.collector` along with the engine and the API. **Instalación**, **Estado** lists each anchor from the first time it connects.
+4. Start `python -m tools.collector` along with the engine and the API. **Instalación**, **Estado** lists each anchor from the first time it connects, and whether it uses the cable or Wi-Fi.
+
+Ethernet has priority. With Wi-Fi credentials in the sketch, a board switches to Wi-Fi after 10 seconds without a network on the cable, and back once the cable has worked for 10 seconds. A board powered over PoE loses power with its cable, so the fallback only helps with separate power.
 
 The collector closes each round `RTLS_MERGE_WINDOW_S` after the measurement, with the reports received by then. Distances for the same anchor count once. If two reports disagree by more than 5 cm, the one from the anchor itself is kept and the conflict is counted in the heartbeat. The boards need no clock: each report carries the time since the board started, and the collector converts it. A report that arrives after its round has closed is dropped and counted as late.
 
